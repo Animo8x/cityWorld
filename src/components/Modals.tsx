@@ -623,7 +623,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     onClick={onDownloadHtml}
                     className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-cyan-200 text-xs font-black cursor-pointer"
                   >
-                    <Download className="w-4 h-4 text-cyan-300" /> {t.downloadHtmlBtn} (v15)
+                    <Download className="w-4 h-4 text-cyan-300" /> {t.downloadHtmlBtn} (v16)
                   </button>
                   <p className="text-[11px] text-slate-400">{t.downloadHtmlHint}</p>
                 </div>
@@ -906,6 +906,7 @@ export const PhoneModal: React.FC<PhoneModalProps> = ({
 
   const quickDestinations = INTERIOR_PORTALS.filter(
     (p) =>
+      p.kind === 'ps5_lounge' ||
       p.kind === 'garage' ||
       p.kind === 'dealership' ||
       p.kind === 'house' ||
@@ -1165,15 +1166,17 @@ export const PhoneModal: React.FC<PhoneModalProps> = ({
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div
                             className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                              isDealer
-                                ? 'bg-sky-500/20 text-sky-400 border border-sky-400/40'
-                                : isHouse
-                                  ? 'bg-orange-500/20 text-orange-400 border border-orange-400/40'
-                                  : p.kind === 'gunshop'
-                                    ? 'bg-rose-500/20 text-rose-400 border border-rose-400/40'
-                                    : p.kind === 'skins'
-                                      ? 'bg-amber-500/20 text-amber-400 border border-amber-400/40'
-                                      : 'bg-emerald-500/20 text-emerald-400 border border-emerald-400/40'
+                              p.kind === 'ps5_lounge'
+                                ? 'bg-blue-500/25 text-blue-300 border border-blue-400/50'
+                                : isDealer
+                                  ? 'bg-sky-500/20 text-sky-400 border border-sky-400/40'
+                                  : isHouse
+                                    ? 'bg-orange-500/20 text-orange-400 border border-orange-400/40'
+                                    : p.kind === 'gunshop'
+                                      ? 'bg-rose-500/20 text-rose-400 border border-rose-400/40'
+                                      : p.kind === 'skins'
+                                        ? 'bg-amber-500/20 text-amber-400 border border-amber-400/40'
+                                        : 'bg-emerald-500/20 text-emerald-400 border border-emerald-400/40'
                             }`}
                           >
                             {isDealer ? (

@@ -20,6 +20,7 @@ export interface ProceduralTextureSet {
   dealershipSignMap: THREE.CanvasTexture;
   apexDealerSignMap: THREE.CanvasTexture;
   houseSignMap: THREE.CanvasTexture;
+  ps5LoungeSignMap: THREE.CanvasTexture;
   billboardTextures: THREE.CanvasTexture[];
   dispose: () => void;
 }
@@ -304,6 +305,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   const dealershipSignMap = makeStoreSign('#0f172a', '#38bdf8', 'PREMIER MOTORS', 'CARS OVER $1000 · WEAK TO 342 KM/H');
   const apexDealerSignMap = makeStoreSign('#1c1917', '#f59e0b', 'APEX AUTO SHOWROOM', 'SUPERCAR · SPORTS · BIKES · TUNING');
   const houseSignMap = makeStoreSign('#431407', '#fb923c', 'HOME FOR SALE · $5,500+', 'KITCHEN FOOD · BEDROOM SLEEP · SAFE');
+  const ps5LoungeSignMap = makeStoreSign('#091334', '#38bdf8', 'PLAYSTATION 5 LOUNGE', '5 PS5 STATIONS · PS4 CONTROLLERS · $5');
 
   // 12. Billboards
   const ads = [
@@ -350,6 +352,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     dealershipSignMap,
     apexDealerSignMap,
     houseSignMap,
+    ps5LoungeSignMap,
     billboardTextures,
     dispose: () => {
       all.forEach((t) => t.dispose());

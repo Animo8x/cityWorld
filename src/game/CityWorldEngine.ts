@@ -64,6 +64,8 @@ import {
   getDistrictAt,
   groundHeightAt,
   INTERIOR_PORTALS,
+  PS5_STATION_OFFSETS,
+  PS5_VENDING_OFFSETS,
   RICH_COUNTRY_BOUNDS,
 } from './world/worldLayout';
 
@@ -1577,7 +1579,8 @@ export class CityWorldEngine {
       this.phase === 'interior_shop' ||
       this.phase === 'phone' ||
       this.phase === 'backpack' ||
-      this.phase === 'multiplayer_lobby'
+      this.phase === 'multiplayer_lobby' ||
+      this.phase === 'ps5_console'
     ) {
       this.setPhase('playing');
     }
@@ -1849,6 +1852,11 @@ export class CityWorldEngine {
     const action = this.activeInterior.shopActions.find((a) => a.id === actionId);
     if (!action) return;
 
+    if (actionId === 'play_ps5') {
+      this.startPs5Session();
+      return;
+    }
+
     // Check if buying a skin already owned -> free equip without charging
     if (actionId.startsWith('buy_skin_')) {
       const skinId = actionId.replace('buy_skin_', '') as PlayerSkinId;
@@ -1936,6 +1944,9 @@ export class CityWorldEngine {
       this.player.armor = this.player.maxArmor;
     } else if (actionId === 'buy_energy_drink') {
       this.player.stamina = this.player.maxStamina;
+    } else if (actionId.startsWith('ps5_snack_') || actionId.startsWith('ps5_drink_')) {
+      this.player.health = Math.min(this.player.maxHealth, this.player.health + 20);
+      this.player.stamina = Math.min(this.player.maxStamina, this.player.stamina + 20);
     } else if (actionId === 'buy_hot_meal') {
       this.player.health = Math.min(this.player.maxHealth, this.player.health + 45);
     } else if (actionId === 'buy_medkit') {
@@ -2047,13 +2058,17 @@ export class CityWorldEngine {
                 ? this.language === 'ar'
                   ? 'تم الشراء! يمكنك التبديل بين السكنات من الحقيبة.'
                   : 'Purchased! Swap skins anytime in your Backpack.'
-                : actionId.startsWith('buy_car_') || actionId.startsWith('spawn_')
+                : actionId.startsWith('ps5_snack_') || actionId.startsWith('ps5_drink_')
                   ? this.language === 'ar'
-                    ? 'تم الشراء وإضافتها إلى هاتفك!'
-                    : 'Purchased & added to your Phone!'
-                  : this.language === 'ar'
-                    ? 'تمت العملية بنجاح!'
-                    : 'Transaction complete!',
+                    ? 'تم الشراء ($1)! +20 صحة و +20 طاقة.'
+                    : 'Purchased ($1)! +20 Health & +20 Stamina.'
+                  : actionId.startsWith('buy_car_') || actionId.startsWith('spawn_')
+                    ? this.language === 'ar'
+                      ? 'تم الشراء وإضافتها إلى هاتفك!'
+                      : 'Purchased & added to your Phone!'
+                    : this.language === 'ar'
+                      ? 'تمت العملية بنجاح!'
+                      : 'Transaction complete!',
       kind: 'success',
     };
     this.bannerTimer = 3.4;
@@ -2081,6 +2096,49 @@ export class CityWorldEngine {
     this.interiors.setActiveInterior(null);
     this.phase = 'playing';
     this.sound.playDoorLatch();
+    this.pushHud();
+  }
+
+  public startPs5Session(): boolean {
+    const entryCost = 5;
+    if (this.money < entryCost) {
+      this.missionBanner = {
+        title: this.language === 'ar' ? 'الرصيد غير كافٍ' : 'Insufficient Funds',
+        subtitle:
+          this.language === 'ar'
+            ? `اللعب على جهاز بلاي ستيشن 5 يتطلب $${entryCost} فقط.`
+            : `Playing on PlayStation 5 requires $${entryCost}.`,
+        kind: 'fail',
+      };
+      this.bannerTimer = 3.2;
+      this.pushHud();
+      return false;
+    }
+
+    this.money -= entryCost;
+    this.held.clear();
+    this.firingActive = false;
+    this.phase = 'ps5_console';
+    this.sound.playMissionCue('step');
+    this.saveSinglePlayerProgress(false);
+    this.pushHud();
+    return true;
+  }
+
+  public awardPs5Money(amount: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    this.money += Math.round(amount);
+    this.sound.playMissionCue('step');
+    this.saveSinglePlayerProgress(false);
+    this.pushHud();
+  }
+
+  public exitPs5Console(): void {
+    if (this.phase !== 'ps5_console') return;
+    this.held.clear();
+    this.firingActive = false;
+    this.sound.playDoorLatch();
+    this.phase = 'playing';
     this.pushHud();
   }
 
@@ -2186,6 +2244,8 @@ export class CityWorldEngine {
     nearInteriorExit: boolean;
     nearHouseFood: boolean;
     nearHouseBed: boolean;
+    nearPs5Station: number | null;
+    nearVendingMachine: boolean;
   } {
     if (this.activeVehicle || this.multiplayer.passenger.role === 'passenger') {
       return {
@@ -2199,6 +2259,8 @@ export class CityWorldEngine {
         nearInteriorExit: false,
         nearHouseFood: false,
         nearHouseBed: false,
+        nearPs5Station: null,
+        nearVendingMachine: false,
       };
     }
 
@@ -2222,6 +2284,8 @@ export class CityWorldEngine {
           nearInteriorExit: false,
           nearHouseFood: false,
           nearHouseBed: false,
+          nearPs5Station: null,
+          nearVendingMachine: false,
         };
       }
       if (this.player.inInterior) {
@@ -2236,6 +2300,8 @@ export class CityWorldEngine {
           nearInteriorExit: false,
           nearHouseFood: false,
           nearHouseBed: false,
+          nearPs5Station: null,
+          nearVendingMachine: false,
         };
       }
     }
@@ -2243,6 +2309,104 @@ export class CityWorldEngine {
     if (this.player.inInterior && this.activeInterior) {
       const cx = this.activeInterior.interiorCenter.x;
       const shopName = this.language === 'ar' ? this.activeInterior.nameAr : this.activeInterior.name;
+
+      if (this.activeInterior.kind === 'ps5_lounge') {
+        const cz = this.activeInterior.interiorCenter.z;
+        for (let i = 0; i < PS5_STATION_OFFSETS.length; i++) {
+          const st = PS5_STATION_OFFSETS[i];
+          const ringX = cx + st.x + Math.sin(st.rotY) * 1.65;
+          const ringZ = cz + st.z + Math.cos(st.rotY) * 1.65;
+          if (Math.hypot(this.player.x - ringX, this.player.z - ringZ) < 2.35) {
+            return {
+              prompt:
+                this.language === 'ar'
+                  ? `[E] اللعب على جهاز PS5 #${i + 1} ($5)`
+                  : `[E] Play PS5 Station #${i + 1} ($5)`,
+              nearVehicle: null,
+              nearRemoteVehicle: null,
+              nearTrafficAgent: null,
+              nearPoliceUnit: null,
+              nearMissionId: null,
+              nearPortal: null,
+              nearInteriorExit: false,
+              nearHouseFood: false,
+              nearHouseBed: false,
+              nearPs5Station: i + 1,
+              nearVendingMachine: false,
+            };
+          }
+        }
+        for (let i = 0; i < PS5_VENDING_OFFSETS.length; i++) {
+          const vm = PS5_VENDING_OFFSETS[i];
+          const ringX = cx + vm.x + Math.sin(vm.rotY) * 1.65;
+          const ringZ = cz + vm.z + Math.cos(vm.rotY) * 1.65;
+          if (Math.hypot(this.player.x - ringX, this.player.z - ringZ) < 2.35) {
+            return {
+              prompt:
+                this.language === 'ar'
+                  ? '[E] آلة البسكويت والعصير ($1 · +20 صحة وطاقة)'
+                  : '[E] Snack & Juice Vending Machine ($1 · +20 HP & Stamina)',
+              nearVehicle: null,
+              nearRemoteVehicle: null,
+              nearTrafficAgent: null,
+              nearPoliceUnit: null,
+              nearMissionId: null,
+              nearPortal: null,
+              nearInteriorExit: false,
+              nearHouseFood: false,
+              nearHouseBed: false,
+              nearPs5Station: null,
+              nearVendingMachine: true,
+            };
+          }
+        }
+        if (Math.abs(this.player.x - cx) < 3.4 && Math.abs(this.player.z - (cz - 10.2)) < 2.8) {
+          return {
+            prompt: this.language === 'ar' ? `[E] قائمة ${shopName}` : `[E] ${shopName} Menu`,
+            nearVehicle: null,
+            nearRemoteVehicle: null,
+            nearTrafficAgent: null,
+            nearPoliceUnit: null,
+            nearMissionId: null,
+            nearPortal: null,
+            nearInteriorExit: false,
+            nearHouseFood: false,
+            nearHouseBed: false,
+            nearPs5Station: null,
+            nearVendingMachine: false,
+          };
+        }
+        if (this.player.z > cz + 8.5) {
+          return {
+            prompt: this.language === 'ar' ? '[E] الخروج إلى المدينة' : '[E] Exit to CityWorld',
+            nearVehicle: null,
+            nearRemoteVehicle: null,
+            nearTrafficAgent: null,
+            nearPoliceUnit: null,
+            nearMissionId: null,
+            nearPortal: null,
+            nearInteriorExit: true,
+            nearHouseFood: false,
+            nearHouseBed: false,
+            nearPs5Station: null,
+            nearVendingMachine: false,
+          };
+        }
+        return {
+          prompt: null,
+          nearVehicle: null,
+          nearRemoteVehicle: null,
+          nearTrafficAgent: null,
+          nearPoliceUnit: null,
+          nearMissionId: null,
+          nearPortal: null,
+          nearInteriorExit: false,
+          nearHouseFood: false,
+          nearHouseBed: false,
+          nearPs5Station: null,
+          nearVendingMachine: false,
+        };
+      }
 
       if (this.activeInterior.kind === 'house') {
         const tier = this.activeInterior.houseSizeTier ?? 1;
@@ -2270,6 +2434,8 @@ export class CityWorldEngine {
             nearInteriorExit: false,
             nearHouseFood: owned,
             nearHouseBed: false,
+            nearPs5Station: null,
+          nearVendingMachine: false,
           };
         }
 
@@ -2296,6 +2462,8 @@ export class CityWorldEngine {
             nearInteriorExit: false,
             nearHouseFood: false,
             nearHouseBed: owned,
+            nearPs5Station: null,
+          nearVendingMachine: false,
           };
         }
 
@@ -2312,6 +2480,8 @@ export class CityWorldEngine {
             nearInteriorExit: false,
             nearHouseFood: false,
             nearHouseBed: false,
+            nearPs5Station: null,
+          nearVendingMachine: false,
           };
         }
 
@@ -2327,6 +2497,8 @@ export class CityWorldEngine {
             nearInteriorExit: true,
             nearHouseFood: false,
             nearHouseBed: false,
+            nearPs5Station: null,
+          nearVendingMachine: false,
           };
         }
 
@@ -2341,6 +2513,8 @@ export class CityWorldEngine {
           nearInteriorExit: false,
           nearHouseFood: false,
           nearHouseBed: false,
+          nearPs5Station: null,
+          nearVendingMachine: false,
         };
       }
 
@@ -2358,6 +2532,8 @@ export class CityWorldEngine {
           nearInteriorExit: false,
           nearHouseFood: false,
           nearHouseBed: false,
+          nearPs5Station: null,
+          nearVendingMachine: false,
         };
       }
       if (this.player.z > 8.5) {
@@ -2372,6 +2548,8 @@ export class CityWorldEngine {
           nearInteriorExit: true,
           nearHouseFood: false,
           nearHouseBed: false,
+          nearPs5Station: null,
+          nearVendingMachine: false,
         };
       }
       return {
@@ -2385,6 +2563,8 @@ export class CityWorldEngine {
         nearInteriorExit: false,
         nearHouseFood: false,
         nearHouseBed: false,
+        nearPs5Station: null,
+        nearVendingMachine: false,
       };
     }
 
@@ -2405,6 +2585,8 @@ export class CityWorldEngine {
         nearInteriorExit: false,
         nearHouseFood: false,
         nearHouseBed: false,
+        nearPs5Station: null,
+        nearVendingMachine: false,
       };
     }
 
@@ -2426,6 +2608,8 @@ export class CityWorldEngine {
         nearInteriorExit: false,
         nearHouseFood: false,
         nearHouseBed: false,
+        nearPs5Station: null,
+        nearVendingMachine: false,
       };
     }
 
@@ -2446,6 +2630,8 @@ export class CityWorldEngine {
         nearInteriorExit: false,
         nearHouseFood: false,
         nearHouseBed: false,
+        nearPs5Station: null,
+        nearVendingMachine: false,
       };
     }
 
@@ -2468,6 +2654,8 @@ export class CityWorldEngine {
         nearInteriorExit: false,
         nearHouseFood: false,
         nearHouseBed: false,
+        nearPs5Station: null,
+        nearVendingMachine: false,
       };
     }
 
@@ -2489,6 +2677,8 @@ export class CityWorldEngine {
           nearInteriorExit: false,
           nearHouseFood: false,
           nearHouseBed: false,
+          nearPs5Station: null,
+          nearVendingMachine: false,
         };
       }
 
@@ -2516,6 +2706,8 @@ export class CityWorldEngine {
             nearInteriorExit: false,
             nearHouseFood: false,
             nearHouseBed: false,
+            nearPs5Station: null,
+          nearVendingMachine: false,
           };
         }
       }
@@ -2532,6 +2724,8 @@ export class CityWorldEngine {
       nearInteriorExit: false,
       nearHouseFood: false,
       nearHouseBed: false,
+      nearPs5Station: null,
+      nearVendingMachine: false,
     };
   }
 
@@ -3190,8 +3384,19 @@ export class CityWorldEngine {
           this.player.interiorCenterZ = ctx.nearPortal.interiorCenter.z;
           this.player.interiorFloorY = ctx.nearPortal.interiorCenter.y;
           const isHouse = ctx.nearPortal.kind === 'house';
+          const isPs5Lounge = ctx.nearPortal.kind === 'ps5_lounge';
           const tier = ctx.nearPortal.houseSizeTier ?? 1;
-          this.player.interiorHalfW = isHouse ? (tier === 1 ? 8 : tier === 2 ? 10 : tier === 3 ? 13 : 16) : 11;
+          this.player.interiorHalfW = isHouse
+            ? tier === 1
+              ? 8
+              : tier === 2
+                ? 10
+                : tier === 3
+                  ? 13
+                  : 16
+            : isPs5Lounge
+              ? 12
+              : 11;
           this.player.interiorHalfD = isHouse ? (tier === 1 ? 8 : tier === 2 ? 10 : tier === 3 ? 12 : 14) : 11;
           this.player.x = ctx.nearPortal.interiorCenter.x;
           this.player.y = ctx.nearPortal.interiorCenter.y;
@@ -3214,6 +3419,11 @@ export class CityWorldEngine {
           );
           this.sound.playDoorLatch();
         }
+      } else if (ctx.nearPs5Station !== null) {
+        this.startPs5Session();
+      } else if (ctx.nearVendingMachine && this.activeInterior) {
+        this.phase = 'interior_shop';
+        this.pushHud();
       } else if (ctx.nearHouseFood) {
         this.executeInteriorAction('house_eat');
       } else if (ctx.nearHouseBed) {

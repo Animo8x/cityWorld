@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, ZoomIn, ZoomOut, Navigation, Car, Crosshair, Sparkles, ShoppingBag, Home, Plane, Crown } from 'lucide-react';
+import { X, ZoomIn, ZoomOut, Navigation, Car, Crosshair, Sparkles, ShoppingBag, Home, Plane, Crown, Gamepad2 } from 'lucide-react';
 import { HudSnapshot } from '../game/types';
 import { DISTRICTS, INTERIOR_PORTALS, ROAD_SEGMENTS } from '../game/world/worldLayout';
 import { getText } from '../i18n/translations';
@@ -97,6 +97,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({ hud, onClose, onSe
           </button>
           {INTERIOR_PORTALS.filter(
             (p) =>
+              p.kind === 'ps5_lounge' ||
               p.kind === 'dealership' ||
               p.kind === 'garage' ||
               p.kind === 'house' ||
@@ -111,20 +112,24 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({ hud, onClose, onSe
                 key={p.id}
                 onClick={() => onSetWaypoint({ x: p.exteriorPos.x, z: p.exteriorPos.z })}
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-extrabold shrink-0 cursor-pointer border ${
-                  p.kind === 'dealership'
-                    ? 'bg-sky-500/20 border-sky-400/70 text-sky-200 hover:bg-sky-500/35'
-                    : p.kind === 'garage'
-                      ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 hover:bg-amber-500/35'
-                      : isHouse
-                        ? 'bg-orange-500/20 border-orange-400/70 text-orange-200 hover:bg-orange-500/35'
-                        : p.kind === 'gunshop'
-                          ? 'bg-rose-500/20 border-rose-400/70 text-rose-200 hover:bg-rose-500/35'
-                          : p.kind === 'skins'
-                            ? 'bg-yellow-500/20 border-yellow-400/70 text-yellow-200 hover:bg-yellow-500/35'
-                            : 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200 hover:bg-emerald-500/35'
+                  p.kind === 'ps5_lounge'
+                    ? 'bg-blue-500/25 border-blue-400 text-blue-200 hover:bg-blue-500/40'
+                    : p.kind === 'dealership'
+                      ? 'bg-sky-500/20 border-sky-400/70 text-sky-200 hover:bg-sky-500/35'
+                      : p.kind === 'garage'
+                        ? 'bg-amber-500/20 border-amber-400/70 text-amber-200 hover:bg-amber-500/35'
+                        : isHouse
+                          ? 'bg-orange-500/20 border-orange-400/70 text-orange-200 hover:bg-orange-500/35'
+                          : p.kind === 'gunshop'
+                            ? 'bg-rose-500/20 border-rose-400/70 text-rose-200 hover:bg-rose-500/35'
+                            : p.kind === 'skins'
+                              ? 'bg-yellow-500/20 border-yellow-400/70 text-yellow-200 hover:bg-yellow-500/35'
+                              : 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200 hover:bg-emerald-500/35'
                 }`}
               >
-                {isDealer ? (
+                {p.kind === 'ps5_lounge' ? (
+                  <Gamepad2 className="w-3.5 h-3.5" />
+                ) : isDealer ? (
                   <Car className="w-3.5 h-3.5" />
                 ) : isHouse ? (
                   <Home className="w-3.5 h-3.5" />
@@ -345,7 +350,10 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({ hud, onClose, onSe
                   );
                 }
                 const isDealer =
-                  m.type === 'interior' && (m.interiorKind === 'dealership' || m.interiorKind === 'garage');
+                  m.type === 'interior' &&
+                  (m.interiorKind === 'dealership' ||
+                    m.interiorKind === 'garage' ||
+                    m.interiorKind === 'ps5_lounge');
                 const isRemotePlayer = m.type === 'remote_player';
                 const color = isRemotePlayer
                   ? '#34d399'
@@ -356,17 +364,19 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({ hud, onClose, onSe
                       : m.type === 'mission'
                         ? '#facc15'
                         : m.type === 'interior'
-                          ? m.interiorKind === 'dealership'
-                            ? '#38bdf8'
-                            : m.interiorKind === 'garage'
-                              ? '#f59e0b'
-                              : m.interiorKind === 'house'
-                                ? '#fb923c'
-                                : m.interiorKind === 'gunshop'
-                                  ? '#ef4444'
-                                  : m.interiorKind === 'skins'
-                                    ? '#facc15'
-                                    : '#34d399'
+                          ? m.interiorKind === 'ps5_lounge'
+                            ? '#3b82f6'
+                            : m.interiorKind === 'dealership'
+                              ? '#38bdf8'
+                              : m.interiorKind === 'garage'
+                                ? '#f59e0b'
+                                : m.interiorKind === 'house'
+                                  ? '#fb923c'
+                                  : m.interiorKind === 'gunshop'
+                                    ? '#ef4444'
+                                    : m.interiorKind === 'skins'
+                                      ? '#facc15'
+                                      : '#34d399'
                           : m.type === 'waypoint'
                             ? '#c084fc'
                             : '#94a3b8';

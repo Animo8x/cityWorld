@@ -102,12 +102,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             {t.titleDesc}
           </p>
           <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded bg-slate-900/85 border border-cyan-400/40 text-[11px] font-bold text-cyan-300">
-            <span>v15</span>
+            <span>v16</span>
             <span className="text-slate-400">·</span>
             <span>
               {language === 'ar'
-                ? 'ركض أسرع + أضواء السيارات التلقائية + طقس الثلج + قصة الزومبي 8095'
-                : 'Fast Sprint + Auto Headlights + Snow Weather + Year 8095 Zombies'}
+                ? 'صالة بلاي ستيشن 5 (8 ألعاب + آلات بسكويت وعصير) + طقس الثلج'
+                : 'PS5 Lounge (8 Games + $1 Vending Machines) + Snow Weather'}
             </span>
           </div>
         </div>

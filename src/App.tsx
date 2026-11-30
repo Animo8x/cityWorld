@@ -20,6 +20,7 @@ import {
 } from './components/StoryOverlay';
 import { TitleScreen } from './components/TitleScreen';
 import { WorldMapModal } from './components/WorldMapModal';
+import { PlayStation5Modal } from './components/PlayStation5Modal';
 
 const BUTTON_SCALE_STORAGE_KEY = 'cityworld_button_scale_v1';
 const MIN_BUTTON_SCALE = 0.7;
@@ -93,7 +94,7 @@ export default function App() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'CityWorld-v15.html';
+        a.download = 'CityWorld-v16.html';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -112,7 +113,7 @@ export default function App() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'CityWorld-v15.html';
+        a.download = 'CityWorld-v16.html';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -125,7 +126,7 @@ export default function App() {
 
     const a = document.createElement('a');
     a.href = downloadUrl;
-    a.download = 'CityWorld-v15.html';
+    a.download = 'CityWorld-v16.html';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -335,6 +336,15 @@ export default function App() {
           hud={hud}
           onAction={(actId) => engineRef.current?.executeInteriorAction(actId)}
           onClose={() => engineRef.current?.setPhase('playing')}
+        />
+      )}
+
+      {hud?.phase === 'ps5_console' && (
+        <PlayStation5Modal
+          language={hud.language}
+          money={hud.money}
+          onAwardMoney={(amount) => engineRef.current?.awardPs5Money(amount)}
+          onExit={() => engineRef.current?.exitPs5Console()}
         />
       )}
 

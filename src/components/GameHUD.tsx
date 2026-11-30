@@ -458,12 +458,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                       ? '#ef4444'
                                       : m.interiorKind === 'skins'
                                         ? '#facc15'
-                                        : '#34d399'
+                                        : m.interiorKind === 'ps5_lounge'
+                                          ? '#3b82f6'
+                                          : '#34d399'
                               : '#94a3b8';
                   const r =
                     m.type === 'vehicle'
                       ? 2.2
-                      : m.interiorKind === 'dealership' || m.interiorKind === 'garage'
+                      : m.interiorKind === 'dealership' ||
+                          m.interiorKind === 'garage' ||
+                          m.interiorKind === 'ps5_lounge'
                         ? 4.6
                         : m.interiorKind === 'house'
                           ? 4.0

@@ -242,6 +242,24 @@ const SUPERMARKET_ACTIONS = [
   },
 ];
 
+export const PS5_STATION_OFFSETS: ReadonlyArray<{ x: number; z: number; rotY: number }> = [
+  { x: -8.2, z: -5.2, rotY: Math.PI / 2 },
+  { x: -8.2, z: 1.8, rotY: Math.PI / 2 },
+  { x: 0.0, z: -7.6, rotY: 0 },
+  { x: 8.2, z: -5.2, rotY: -Math.PI / 2 },
+  { x: 8.2, z: 1.8, rotY: -Math.PI / 2 },
+];
+
+export const PS5_VENDING_OFFSETS: ReadonlyArray<{
+  x: number;
+  z: number;
+  rotY: number;
+  kind: 'snacks' | 'drinks';
+}> = [
+  { x: -5.4, z: -10.8, rotY: 0, kind: 'snacks' },
+  { x: 5.4, z: -10.8, rotY: 0, kind: 'drinks' },
+];
+
 export const INTERIOR_PORTALS: InteriorPortalDef[] = [
   {
     id: 'market_downtown',
@@ -1054,6 +1072,67 @@ export const INTERIOR_PORTALS: InteriorPortalDef[] = [
         cost: 0,
         description: 'Full recovery in your Golden Palace bedroom.',
         descriptionAr: 'شفاء 100% وإزالة نجوم الشرطة.',
+      },
+    ],
+  },
+  {
+    id: 'ps5_lounge_beach',
+    name: 'PlayStation 5 Lounge (Beachfront)',
+    nameAr: 'صالة بلاي ستيشن 5 (الشاطئ)',
+    subtitle: '5 PS5 Stations (8 Games · $5) + $1 Snack & Juice Machines',
+    subtitleAr: '5 أجهزة PS5 (8 ألعاب · $5) + آلات بسكويت وعصير ($1)',
+    kind: 'ps5_lounge',
+    exteriorPos: { x: 80, y: 0, z: 277.5 },
+    interiorCenter: { x: 1680, y: -120, z: 0 },
+    accentColor: 0x2563eb,
+    shopActions: [
+      {
+        id: 'play_ps5',
+        label: 'Start PS5 Gaming Session ($5)',
+        labelAr: 'بدء اللعب على جهاز PS5 ($5 فقط)',
+        cost: 5,
+        description: 'Pay $5 to play 8 PS5 games on any of the 5 stations with a DualShock 4.',
+        descriptionAr: 'ادفع $5 للعب 8 ألعاب متنوعة على جهاز PS5 بيد تحكم PS4.',
+      },
+      {
+        id: 'ps5_snack_biscuit',
+        label: 'Vending · Crispy Biscuits (+20 HP & Stamina)',
+        labelAr: 'آلة الأكل · بسكويت مقرمش (+20 صحة وطاقة)',
+        cost: 1,
+        description: 'Sweet crunchy biscuits from the PS5 Lounge machine (+20 Health & +20 Stamina).',
+        descriptionAr: 'بسكويت لذيذ بـ $1 يعبي لك +20 من صحتك وطاقتك.',
+      },
+      {
+        id: 'ps5_drink_juice',
+        label: 'Vending · Fresh Cold Juice (+20 HP & Stamina)',
+        labelAr: 'آلة المشروبات · عصير فواكه بارد (+20 صحة وطاقة)',
+        cost: 1,
+        description: 'Refreshing chilled juice bottle for $1 (+20 Health & +20 Stamina).',
+        descriptionAr: 'عصير بارد بـ $1 يعبي لك +20 من صحتك وطاقتك.',
+      },
+      {
+        id: 'ps5_snack_chips',
+        label: 'Vending · Crunchy Chips (+20 HP & Stamina)',
+        labelAr: 'آلة الأكل · شيبس ووجبة خفيفة (+20 صحة وطاقة)',
+        cost: 1,
+        description: 'Crispy salted chips pack for $1 (+20 Health & +20 Stamina).',
+        descriptionAr: 'كيس شيبس بـ $1 يعبي لك +20 من صحتك وطاقتك.',
+      },
+      {
+        id: 'ps5_drink_soda',
+        label: 'Vending · Ice Cold Soda (+20 HP & Stamina)',
+        labelAr: 'آلة المشروبات · مشروب غازي مثلج (+20 صحة وطاقة)',
+        cost: 1,
+        description: 'Fizzy ice-cold soda can for $1 (+20 Health & +20 Stamina).',
+        descriptionAr: 'مشروب غازي بارد بـ $1 يعبي لك +20 من صحتك وطاقتك.',
+      },
+      {
+        id: 'ps5_snack_chocolate',
+        label: 'Vending · Milk Chocolate Bar (+20 HP & Stamina)',
+        labelAr: 'آلة الأكل · لوح شوكولاتة بالحليب (+20 صحة وطاقة)',
+        cost: 1,
+        description: 'Rich milk chocolate bar for $1 (+20 Health & +20 Stamina).',
+        descriptionAr: 'شوكولاتة لذيذة بـ $1 تعبي لك +20 من صحتك وطاقتك.',
       },
     ],
   },

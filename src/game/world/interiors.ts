@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { InteriorPortalDef } from '../types';
-import { INTERIOR_PORTALS } from './worldLayout';
+import { INTERIOR_PORTALS, PS5_STATION_OFFSETS, PS5_VENDING_OFFSETS } from './worldLayout';
 
 export interface InteriorsHandle {
   setActiveInterior: (id: string | null) => void;
@@ -23,8 +23,9 @@ export function buildInteriors(scene: THREE.Scene): InteriorsHandle {
 
     const isMarket = portal.kind === 'supermarket';
     const isHouse = portal.kind === 'house';
+    const isPs5Lounge = portal.kind === 'ps5_lounge';
     const tier = portal.houseSizeTier ?? 1;
-    const roomW = isHouse ? (tier === 1 ? 18 : tier === 2 ? 22 : tier === 3 ? 28 : 34) : 24;
+    const roomW = isHouse ? (tier === 1 ? 18 : tier === 2 ? 22 : tier === 3 ? 28 : 34) : isPs5Lounge ? 26 : 24;
     const roomD = isHouse ? (tier === 1 ? 18 : tier === 2 ? 22 : tier === 3 ? 26 : 30) : 24;
     const halfW = roomW / 2;
     const halfD = roomD / 2;
@@ -271,6 +272,237 @@ export function buildInteriors(scene: THREE.Scene): InteriorsHandle {
       const modelCabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.5, 2.1), plinthMat);
       modelCabin.position.set(5.5, 1.25, 1.7);
       group.add(plinth, modelHull, modelCabin);
+    }
+
+    if (isPs5Lounge) {
+      const darkDeskMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.45 });
+      const ps5WhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.1 });
+      const ps5BlackMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.22, metalness: 0.65 });
+      const ps5BlueGlowMat = new THREE.MeshStandardMaterial({
+        color: 0x2563eb,
+        emissive: 0x3b82f6,
+        emissiveIntensity: 1.7,
+        roughness: 0.2,
+      });
+      const tvScreenMats = [
+        new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0284c7, emissiveIntensity: 1.15 }),
+        new THREE.MeshStandardMaterial({ color: 0xa855f7, emissive: 0x7e22ce, emissiveIntensity: 1.15 }),
+        new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 1.15 }),
+        new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 1.15 }),
+        new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 1.15 }),
+      ];
+      const chairMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
+      disposables.push(darkDeskMat, ps5WhiteMat, ps5BlackMat, ps5BlueGlowMat, chairMat, ...tvScreenMats);
+
+      // Ceiling Neon Light Strips for Cyber Lounge Atmosphere
+      [-6.5, 6.5].forEach((lx) => {
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 18), ps5BlueGlowMat);
+        strip.position.set(lx, wallH - 0.3, 0);
+        group.add(strip);
+      });
+
+      // Reception Banner & Desk tucked on back wall
+      const desk = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.05, 1.1), darkDeskMat);
+      desk.position.set(0, 0.52, -halfD + 1.4);
+      const deskStrip = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.14, 1.15), accentMat);
+      deskStrip.position.set(0, 1.0, -halfD + 1.4);
+      group.add(desk, deskStrip);
+
+      // Build the 5 PlayStation 5 Stations + 4K TV + DualShock 4 Controller + Chair + Floor Ring
+      PS5_STATION_OFFSETS.forEach((st, idx) => {
+        const bay = new THREE.Group();
+        bay.position.set(st.x, 0, st.z);
+        bay.rotation.y = st.rotY;
+
+        // Desk
+        const stDesk = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.88, 1.15), darkDeskMat);
+        stDesk.position.set(0, 0.44, -0.45);
+        const stRim = new THREE.Mesh(new THREE.BoxGeometry(3.04, 0.08, 1.18), ps5BlueGlowMat);
+        stRim.position.set(0, 0.85, -0.45);
+
+        // Large 4K Gaming Screen / TV
+        const tvStand = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.48, 0.25), ps5BlackMat);
+        tvStand.position.set(-0.22, 1.1, -0.68);
+        const tvBezel = new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.24, 0.12), ps5BlackMat);
+        tvBezel.position.set(-0.22, 1.85, -0.68);
+        const tvScreen = new THREE.Mesh(
+          new THREE.PlaneGeometry(1.9, 1.1),
+          tvScreenMats[idx % tvScreenMats.length]
+        );
+        tvScreen.position.set(-0.22, 1.85, -0.61);
+
+        // PlayStation 5 Console (black glossy center + white side plates + blue LED)
+        const ps5Core = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.44), ps5BlackMat);
+        ps5Core.position.set(1.06, 1.24, -0.58);
+        const ps5PlateL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.78, 0.48), ps5WhiteMat);
+        ps5PlateL.position.set(0.92, 1.26, -0.58);
+        const ps5PlateR = ps5PlateL.clone();
+        ps5PlateR.position.x = 1.2;
+        const ps5Led = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.62, 0.04), ps5BlueGlowMat);
+        ps5Led.position.set(1.06, 1.26, -0.35);
+
+        // PS4 DualShock 4 Controller on the Desk with glowing Light Bar
+        const padBody = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.24), ps5BlackMat);
+        padBody.position.set(-0.18, 0.93, -0.14);
+        const padBar = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.04, 0.04), ps5BlueGlowMat);
+        padBar.position.set(-0.18, 0.96, -0.26);
+
+        // Gaming Chair in front of Desk (+Z local)
+        const seat = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.14, 0.72), chairMat);
+        seat.position.set(-0.1, 0.56, 0.78);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.92, 0.14), chairMat);
+        back.position.set(-0.1, 1.04, 1.1);
+        const backStripe = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.75, 0.16), ps5BlueGlowMat);
+        backStripe.position.set(-0.1, 1.06, 1.1);
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.28, 0.5, 8), ps5BlackMat);
+        stem.position.set(-0.1, 0.25, 0.78);
+
+        // Glowing Floor Interaction Ring in front of Station
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.07, 8, 28), ps5BlueGlowMat);
+        ring.rotation.x = Math.PI / 2;
+        ring.position.set(0, 0.05, 1.65);
+
+        bay.add(
+          stDesk,
+          stRim,
+          tvStand,
+          tvBezel,
+          tvScreen,
+          ps5Core,
+          ps5PlateL,
+          ps5PlateR,
+          ps5Led,
+          padBody,
+          padBar,
+          seat,
+          back,
+          backStripe,
+          stem,
+          ring
+        );
+        group.add(bay);
+      });
+
+      // Build Illuminated Snack (Biscuits/Chips/Chocolate) & Cold Drink (Juice/Soda) Vending Machines ($1 each)
+      const vmSnackMarquee = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xd97706,
+        emissiveIntensity: 1.5,
+      });
+      const vmDrinkMarquee = new THREE.MeshStandardMaterial({
+        color: 0x06b6d4,
+        emissive: 0x0891b2,
+        emissiveIntensity: 1.5,
+      });
+      const vmGlassMat = new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        emissive: 0xbae6fd,
+        emissiveIntensity: 0.28,
+        transparent: true,
+        opacity: 0.45,
+        roughness: 0.1,
+      });
+      const vmRingMat = new THREE.MeshStandardMaterial({
+        color: 0x10b981,
+        emissive: 0x10b981,
+        emissiveIntensity: 1.65,
+      });
+      const biscuitMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.45 });
+      const chipsMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.4 });
+      const chocoMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.5 });
+      const juiceMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.3 });
+      const sodaMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.3 });
+      const berryJuiceMat = new THREE.MeshStandardMaterial({ color: 0xec4899, roughness: 0.3 });
+      disposables.push(
+        vmSnackMarquee,
+        vmDrinkMarquee,
+        vmGlassMat,
+        vmRingMat,
+        biscuitMat,
+        chipsMat,
+        chocoMat,
+        juiceMat,
+        sodaMat,
+        berryJuiceMat
+      );
+
+      PS5_VENDING_OFFSETS.forEach((vm) => {
+        const machine = new THREE.Group();
+        machine.position.set(vm.x, 0, vm.z);
+        machine.rotation.y = vm.rotY;
+
+        const isDrinks = vm.kind === 'drinks';
+        const marqueeMat = isDrinks ? vmDrinkMarquee : vmSnackMarquee;
+
+        // Outer cabinet body
+        const cabinet = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.75, 0.96), darkDeskMat);
+        cabinet.position.set(0, 1.38, 0);
+
+        // Glowing top marquee header
+        const marquee = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.34, 0.99), marqueeMat);
+        marquee.position.set(0, 2.52, 0.02);
+
+        // Inner dark shelf cavity + front glass
+        const cavity = new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.48, 0.18), ps5BlackMat);
+        cavity.position.set(-0.18, 1.56, 0.41);
+        const glassPane = new THREE.Mesh(new THREE.BoxGeometry(1.14, 1.44, 0.04), vmGlassMat);
+        glassPane.position.set(-0.18, 1.56, 0.5);
+
+        // 3 stocked shelves with visible biscuits / chips / juice / soda products
+        const rowYs = [1.98, 1.56, 1.14];
+        rowYs.forEach((ry, rIdx) => {
+          const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.05, 0.18), ps5WhiteMat);
+          shelf.position.set(-0.18, ry - 0.14, 0.42);
+          machine.add(shelf);
+
+          for (let c = 0; c < 4; c++) {
+            const px = -0.58 + c * 0.27;
+            if (isDrinks) {
+              const bottle = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.07, 0.075, 0.26, 8),
+                rIdx === 0 ? juiceMat : rIdx === 1 ? berryJuiceMat : sodaMat
+              );
+              bottle.position.set(px, ry + 0.01, 0.44);
+              machine.add(bottle);
+            } else {
+              const pack = new THREE.Mesh(
+                new THREE.BoxGeometry(0.18, 0.24, 0.12),
+                rIdx === 0 ? biscuitMat : rIdx === 1 ? chipsMat : chocoMat
+              );
+              pack.position.set(px, ry + 0.01, 0.44);
+              machine.add(pack);
+            }
+          }
+        });
+
+        // Right-side $1 coin & keypad panel + bottom pickup flap
+        const keypad = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.62, 0.08), ps5BlackMat);
+        keypad.position.set(0.62, 1.52, 0.48);
+        const coinGlow = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.09), vmRingMat);
+        coinGlow.position.set(0.62, 1.94, 0.48);
+        const chute = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.34, 0.14), ps5BlackMat);
+        chute.position.set(-0.18, 0.44, 0.46);
+
+        // Glowing green floor interaction ring in front of vending machine
+        const vmRing = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.065, 8, 28), vmRingMat);
+        vmRing.rotation.x = Math.PI / 2;
+        vmRing.position.set(0, 0.05, 1.65);
+
+        machine.add(cabinet, marquee, cavity, glassPane, keypad, coinGlow, chute, vmRing);
+        group.add(machine);
+      });
+
+      const exitMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 1.5 });
+      disposables.push(exitMat);
+      const exitDoor = new THREE.Mesh(new THREE.BoxGeometry(2.6, 3.2, 0.2), exitMat);
+      exitDoor.position.set(0, 1.6, halfD - 0.4);
+
+      const roomLight = new THREE.PointLight(0xdbeafe, 24, 34, 1.4);
+      roomLight.position.set(0, wallH - 0.8, 0);
+
+      group.add(floor, ceiling, backWall, frontWall, leftWall, rightWall, exitDoor, roomLight);
+      scene.add(group);
+      return;
     }
 
     // Exit door beacon at +Z

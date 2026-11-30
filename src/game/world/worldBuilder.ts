@@ -617,6 +617,61 @@ export function buildCityWorld(
     }
   });
 
+  // PlayStation 5 Lounge Shop (Beachfront Boulevard, cleanly off-road!)
+  INTERIOR_PORTALS.filter((p) => p.kind === 'ps5_lounge').forEach((p) => {
+    const width = 17;
+    const depth = 10;
+    const dirZ = 1; // faces South (+Z) toward beach boardwalk without blocking any road
+    const sx = p.exteriorPos.x;
+    const sz = p.exteriorPos.z - dirZ * (depth / 2 + 3.5); // z = 269 -> 264..274
+    const sy = groundHeightAt(sx, sz);
+    const chunk = getChunk(sx, sz);
+
+    const ps5SignMat = new THREE.MeshStandardMaterial({
+      map: tex.ps5LoungeSignMap,
+      emissiveMap: tex.ps5LoungeSignMap,
+      emissive: new THREE.Color(0xffffff),
+      emissiveIntensity: 1.05,
+      roughness: 0.25,
+    });
+    const darkCoreMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.45 });
+    const ps5WhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.15 });
+    const neonBlueMat = new THREE.MeshStandardMaterial({
+      color: 0x2563eb,
+      emissive: 0x3b82f6,
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
+    });
+    disposables.push(ps5SignMat, darkCoreMat, ps5WhiteMat, neonBlueMat);
+
+    const store = new THREE.Mesh(new THREE.BoxGeometry(width, 6.6, depth), darkCoreMat);
+    store.position.set(sx, sy + 3.3, sz);
+    store.castShadow = true;
+    store.receiveShadow = true;
+
+    // Iconic PS5 white side blades & cobalt LED strips framing the front facade
+    [-width / 2 + 0.55, width / 2 - 0.55].forEach((fxOff) => {
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(1.1, 7.6, depth + 0.8), ps5WhiteMat);
+      fin.position.set(sx + fxOff, sy + 3.8, sz);
+      fin.castShadow = true;
+      const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 7.0, 0.3), neonBlueMat);
+      ledStrip.position.set(sx + fxOff * 0.86, sy + 3.6, sz + depth / 2 + 0.36);
+      chunk.add(fin, ledStrip);
+    });
+
+    const glassFront = new THREE.Mesh(new THREE.BoxGeometry(width - 3.2, 3.9, 0.28), nightWindowMat);
+    glassFront.position.set(sx, sy + 2.1, sz + depth / 2 + 0.08);
+
+    const awning = new THREE.Mesh(new THREE.BoxGeometry(width - 1.2, 0.75, 2.3), neonBlueMat);
+    awning.position.set(sx, sy + 4.75, sz + depth / 2 + 0.85);
+
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(width - 2.4, 2.7, 0.4), ps5SignMat);
+    signBoard.position.set(sx, sy + 7.2, sz + depth / 2 + 0.15);
+
+    chunk.add(store, glassFront, awning, signBoard);
+    addBoxCollider(sx, sz, width + 0.6, depth + 0.6, sy + 8.5);
+  });
+
   // Purchasable Live-In Houses (4 Progressive Sizes: Cottage -> 2-Story -> Beach Villa -> Royal Mansion)
   const houseSignMat = new THREE.MeshStandardMaterial({
     map: tex.houseSignMap,

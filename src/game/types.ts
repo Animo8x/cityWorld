@@ -7,7 +7,8 @@ export type GamePhase =
   | 'interior_shop'
   | 'phone'
   | 'backpack'
-  | 'multiplayer_lobby';
+  | 'multiplayer_lobby'
+  | 'ps5_console';
 
 export type Language = 'en' | 'ar';
 
@@ -193,7 +194,16 @@ export interface InteriorPortalDef {
   nameAr: string;
   subtitle: string;
   subtitleAr: string;
-  kind?: 'garage' | 'bank' | 'safehouse' | 'supermarket' | 'gunshop' | 'dealership' | 'skins' | 'house';
+  kind?:
+    | 'garage'
+    | 'bank'
+    | 'safehouse'
+    | 'supermarket'
+    | 'gunshop'
+    | 'dealership'
+    | 'skins'
+    | 'house'
+    | 'ps5_lounge';
   houseSizeTier?: 1 | 2 | 3 | 4;
   housePrice?: number;
   exteriorPos: { x: number; y: number; z: number };
