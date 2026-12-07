@@ -21,13 +21,22 @@ import {
 import { TitleScreen } from './components/TitleScreen';
 import { WorldMapModal } from './components/WorldMapModal';
 import { PlayStation5Modal } from './components/PlayStation5Modal';
+import { SplitScreenHUD } from './components/SplitScreenHUD';
 
 const BUTTON_SCALE_STORAGE_KEY = 'cityworld_button_scale_v1';
+const BUTTON_OPACITY_STORAGE_KEY = 'cityworld_button_opacity_v1';
 const MIN_BUTTON_SCALE = 0.7;
 const MAX_BUTTON_SCALE = 1.4;
+const MIN_BUTTON_OPACITY = 0.3;
+const MAX_BUTTON_OPACITY = 1.0;
 
 function clampButtonScale(value: number): number {
   const clamped = Math.max(MIN_BUTTON_SCALE, Math.min(MAX_BUTTON_SCALE, value));
+  return Math.round(clamped * 20) / 20;
+}
+
+function clampButtonOpacity(value: number): number {
+  const clamped = Math.max(MIN_BUTTON_OPACITY, Math.min(MAX_BUTTON_OPACITY, value));
   return Math.round(clamped * 20) / 20;
 }
 
@@ -40,6 +49,18 @@ function loadSavedButtonScale(): number {
     return Number.isFinite(parsed) ? clampButtonScale(parsed) : 1;
   } catch {
     return 1;
+  }
+}
+
+function loadSavedButtonOpacity(): number {
+  if (typeof window === 'undefined') return 0.9;
+  try {
+    const raw = window.localStorage.getItem(BUTTON_OPACITY_STORAGE_KEY);
+    if (!raw) return 0.9;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampButtonOpacity(parsed) : 0.9;
+  } catch {
+    return 0.9;
   }
 }
 
@@ -61,6 +82,7 @@ export default function App() {
   });
 
   const [buttonScale, setButtonScaleState] = useState<number>(loadSavedButtonScale);
+  const [buttonOpacity, setButtonOpacityState] = useState<number>(loadSavedButtonOpacity);
 
   const setButtonScale = (next: number) => {
     const clamped = clampButtonScale(next);
@@ -69,6 +91,16 @@ export default function App() {
       window.localStorage.setItem(BUTTON_SCALE_STORAGE_KEY, String(clamped));
     } catch {
       // Ignore storage errors in restricted viewers
+    }
+  };
+
+  const setButtonOpacity = (next: number) => {
+    const clamped = clampButtonOpacity(next);
+    setButtonOpacityState(clamped);
+    try {
+      window.localStorage.setItem(BUTTON_OPACITY_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore storage errors
     }
   };
 
@@ -94,7 +126,7 @@ export default function App() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'CityWorld-v16.html';
+        a.download = 'CityWorld-v20.html';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -113,7 +145,7 @@ export default function App() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'CityWorld-v16.html';
+        a.download = 'CityWorld-v20.html';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -126,7 +158,7 @@ export default function App() {
 
     const a = document.createElement('a');
     a.href = downloadUrl;
-    a.download = 'CityWorld-v16.html';
+    a.download = 'CityWorld-v20.html';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -183,11 +215,14 @@ export default function App() {
             savedMissions={hud.completedMissionIds.length}
             totalMissions={MISSION_REGISTRY.length}
             storyCompleted={hud.story.completed}
+            localPlayerNames={hud.localSplit.playerNames}
             onSetLanguage={(lang) => engineRef.current?.setLanguage(lang)}
             onStart={() => engineRef.current?.startGame()}
             onStartStory={() => setShowStorySelect(true)}
             onNewGame={() => engineRef.current?.startNewSinglePlayerGame()}
             onOpenMultiplayer={() => engineRef.current?.openMultiplayerLobby()}
+            onStartLocalSplitScreen={(count) => engineRef.current?.startLocalSplitScreen(count)}
+            onSetLocalPlayerNames={(names) => engineRef.current?.setLocalPlayerNames(names)}
             onDownloadHtml={handleDownloadStandaloneHtml}
           />
           <StorySelectModal
@@ -204,7 +239,7 @@ export default function App() {
         </>
       )}
 
-      {hud && hud.phase !== 'title' && (
+      {hud && hud.phase !== 'title' && !hud.localSplit.active && (
         <GameHUD
           hud={hud}
           touchEnabled={touchEnabled}
@@ -226,7 +261,24 @@ export default function App() {
         />
       )}
 
+      {hud?.phase === 'playing' && hud.localSplit.active && (
+        <SplitScreenHUD
+          language={hud.language}
+          localSplit={hud.localSplit}
+          fps={hud.fps}
+          buttonScale={buttonScale}
+          buttonOpacity={buttonOpacity}
+          onVirtualInput={(slotIdx, patch) => engineRef.current?.setSplitVirtualInput(slotIdx, patch)}
+          onRotateCamera={(slotIdx, dx, dy) => engineRef.current?.rotateSplitCamera(slotIdx, dx, dy)}
+          onZoomCamera={(slotIdx, deltaY) => engineRef.current?.zoomSplitCamera(slotIdx, deltaY)}
+          onFiringChange={(slotIdx, active) => engineRef.current?.setSplitFiring(slotIdx, active)}
+          onAction={(slotIdx, action) => engineRef.current?.triggerSplitAction(slotIdx, action)}
+          onOpenPause={() => engineRef.current?.togglePause()}
+        />
+      )}
+
       {hud?.phase === 'playing' &&
+        !hud.localSplit.active &&
         touchEnabled &&
         !hud.story.dialogue &&
         !hud.story.justFinishedModal &&
@@ -235,6 +287,7 @@ export default function App() {
         <MobileControls
           language={hud.language}
           buttonScale={buttonScale}
+          buttonOpacity={buttonOpacity}
           inVehicle={hud.inVehicle}
           inVehicleRole={hud.multiplayer.inVehicleRole}
           isAirplane={hud.isAirplane}
@@ -274,7 +327,11 @@ export default function App() {
         <PauseModal
           hud={hud}
           buttonScale={buttonScale}
+          buttonOpacity={buttonOpacity}
           onSetButtonScale={setButtonScale}
+          onSetButtonOpacity={setButtonOpacity}
+          onSetLocalPlayerNames={(names) => engineRef.current?.setLocalPlayerNames(names)}
+          onExitLocalSplitScreen={() => engineRef.current?.exitLocalSplitScreen()}
           onDownloadHtml={handleDownloadStandaloneHtml}
           onResume={() => engineRef.current?.setPhase('playing')}
           onStartMission={(id) => engineRef.current?.startMissionById(id)}

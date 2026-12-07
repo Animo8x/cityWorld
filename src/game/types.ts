@@ -337,6 +337,63 @@ export interface StoryHudState {
   zombieLastRunLostCash: number;
 }
 
+export type LocalSplitCount = 1 | 2 | 3 | 4;
+
+export interface LocalSplitPaneInput {
+  moveX: number;
+  moveY: number;
+  throttle: number;
+  steer: number;
+  climb: number;
+  sprint: boolean;
+  handbrake: boolean;
+}
+
+export interface LocalPlayerHudSnapshot {
+  index: number; // 0..3
+  tag: string; // 'P1'..'P4'
+  name: string;
+  accentColor: string;
+  health: number;
+  maxHealth: number;
+  armor: number;
+  maxArmor: number;
+  stamina: number;
+  maxStamina: number;
+  money: number;
+  wantedStars: number;
+  inVehicle: boolean;
+  isPassenger: boolean;
+  driverTag: string | null;
+  vehicleName: string;
+  vehicleMaxKmh: number;
+  speedKmh: number;
+  canDeployWings: boolean;
+  wingsDeployed: boolean;
+  canTransformRobot: boolean;
+  isRobotTransformed: boolean;
+  isAirplane: boolean;
+  isSwimming: boolean;
+  isSprinting: boolean;
+  firstPerson: boolean;
+  headlightsOn: boolean;
+  weaponId: WeaponId;
+  weaponName: string;
+  ammo: number;
+  interactionPrompt: string | null;
+  dead: boolean;
+  respawnInSec: number;
+  districtName: string;
+  playerPos: { x: number; y: number; z: number; heading: number };
+}
+
+export interface LocalSplitHudState {
+  active: boolean;
+  playerCount: LocalSplitCount;
+  playerNames: [string, string, string, string];
+  players: LocalPlayerHudSnapshot[];
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   language: Language;
@@ -410,6 +467,7 @@ export interface HudSnapshot {
   hasSavedGame: boolean;
   lastSavedAt: number | null;
   multiplayer: MultiplayerHudState;
+  localSplit: LocalSplitHudState;
   story: StoryHudState;
   wastedFailedMission: string | null;
 }

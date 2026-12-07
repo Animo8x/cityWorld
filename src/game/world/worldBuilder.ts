@@ -31,7 +31,12 @@ export interface WorldBuildResult {
   waterUniforms: { uTime: { value: number } };
   radarDish: THREE.Object3D;
   roadMaterials: THREE.MeshStandardMaterial[];
-  updateStreaming: (playerX: number, playerZ: number, streamRadius?: number) => void;
+  updateStreaming: (
+    playerX: number,
+    playerZ: number,
+    streamRadius?: number,
+    extraFocus?: Array<{ x: number; z: number }>
+  ) => void;
   updateLightsAndWater: (
     time: number,
     isNight: boolean,
@@ -1635,13 +1640,33 @@ export function buildCityWorld(
     waterUniforms,
     radarDish,
     roadMaterials,
-    updateStreaming: (playerX: number, playerZ: number, streamRadius = 620) => {
+    updateStreaming: (
+      playerX: number,
+      playerZ: number,
+      streamRadius = 620,
+      extraFocus?: Array<{ x: number; z: number }>
+    ) => {
       const r2 = streamRadius * streamRadius;
+      const extraLen = extraFocus ? extraFocus.length : 0;
       for (let i = 0; i < chunkList.length; i++) {
         const group = chunkList[i];
-        const dx = group.userData.centerX - playerX;
-        const dz = group.userData.centerZ - playerZ;
-        group.visible = dx * dx + dz * dz < r2;
+        const cx = group.userData.centerX as number;
+        const cz = group.userData.centerZ as number;
+        const dx = cx - playerX;
+        const dz = cz - playerZ;
+        let vis = dx * dx + dz * dz < r2;
+        if (!vis && extraLen > 0) {
+          for (let f = 0; f < extraLen; f++) {
+            const ef = extraFocus![f];
+            const ex = cx - ef.x;
+            const ez = cz - ef.z;
+            if (ex * ex + ez * ez < r2) {
+              vis = true;
+              break;
+            }
+          }
+        }
+        group.visible = vis;
       }
     },
     updateLightsAndWater: (

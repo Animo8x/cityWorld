@@ -296,9 +296,11 @@ export class TrafficSystem {
     playerZ: number,
     playerInVehicle: boolean,
     cullDist: number,
-    onPlayerImpact: (intensity: number) => void
+    onPlayerImpact: (intensity: number) => void,
+    extraFocus?: Array<{ x: number; y: number; z: number; inVehicle: boolean; onImpact?: (intensity: number) => void }>
   ): void {
     const cullSq = cullDist * cullDist;
+    const extraLen = extraFocus ? extraFocus.length : 0;
 
     for (let i = 0; i < this.agents.length; i++) {
       if (i >= this.activeLimit && i < this.mainlandCount) continue;
@@ -318,11 +320,16 @@ export class TrafficSystem {
         const bridgeY = getBridgeDeckHeight(a.x, a.z);
         a.y = bridgeY !== null ? Math.max(terrainY, bridgeY) : terrainY;
 
-        const dSq = (a.x - playerX) ** 2 + (a.z - playerZ) ** 2;
-        if (a.knockedTimer <= 0 && dSq > 95 * 95) {
+        let minDSq = (a.x - playerX) ** 2 + (a.z - playerZ) ** 2;
+        for (let f = 0; f < extraLen; f++) {
+          const ef = extraFocus![f];
+          const d = (a.x - ef.x) ** 2 + (a.z - ef.z) ** 2;
+          if (d < minDSq) minDSq = d;
+        }
+        if (a.knockedTimer <= 0 && minDSq > 95 * 95) {
           this.resetAgentToLoopEnd(a);
         }
-        a.rig.root.visible = dSq < cullSq;
+        a.rig.root.visible = minDSq < cullSq;
         if (a.rig.root.visible) {
           a.rig.root.position.set(a.x, a.y, a.z);
           a.rig.root.rotation.y = a.heading;
@@ -375,22 +382,43 @@ export class TrafficSystem {
         }
       }
 
-      // 3. Yield / brake for player (check vertical height so flying aircraft don't stop street cars!)
-      const pdx = playerX - a.x;
-      const pdz = playerZ - a.z;
-      const pdy = Math.abs(playerY - a.y);
-      const pDistSq = pdx * pdx + pdz * pdz;
-      if (pDistSq < 225 && pdy < 3.4) {
-        const fwdX = Math.sin(a.heading);
-        const fwdZ = Math.cos(a.heading);
-        const dot = pdx * fwdX + pdz * fwdZ;
-        if (dot > 0 && dot < 12 && pDistSq < 144) {
-          targetSpeed = 0;
-          a.braking = true;
+      // 3. Yield / brake for player & extra split-screen players
+      const fwdX = Math.sin(a.heading);
+      const fwdZ = Math.cos(a.heading);
+      let camDistSq = (a.x - playerX) ** 2 + (a.z - playerZ) ** 2;
+      {
+        const pdx = playerX - a.x;
+        const pdz = playerZ - a.z;
+        const pdy = Math.abs(playerY - a.y);
+        if (camDistSq < 225 && pdy < 3.4) {
+          const dot = pdx * fwdX + pdz * fwdZ;
+          if (dot > 0 && dot < 12 && camDistSq < 144) {
+            targetSpeed = 0;
+            a.braking = true;
+          }
+          if (!playerInVehicle && camDistSq < 2.3 && pdy < 2.1 && a.speed > 3.5) {
+            onPlayerImpact(Math.min(1, a.speed / 18));
+            a.speed = 0;
+          }
         }
-        if (!playerInVehicle && pDistSq < 2.3 && pdy < 2.1 && a.speed > 3.5) {
-          onPlayerImpact(Math.min(1, a.speed / 18));
-          a.speed = 0;
+      }
+      for (let f = 0; f < extraLen; f++) {
+        const ef = extraFocus![f];
+        const pdx = ef.x - a.x;
+        const pdz = ef.z - a.z;
+        const dSq = pdx * pdx + pdz * pdz;
+        if (dSq < camDistSq) camDistSq = dSq;
+        const pdy = Math.abs(ef.y - a.y);
+        if (dSq < 225 && pdy < 3.4) {
+          const dot = pdx * fwdX + pdz * fwdZ;
+          if (dot > 0 && dot < 12 && dSq < 144) {
+            targetSpeed = 0;
+            a.braking = true;
+          }
+          if (!ef.inVehicle && dSq < 2.3 && pdy < 2.1 && a.speed > 3.5) {
+            ef.onImpact?.(Math.min(1, a.speed / 18));
+            a.speed = 0;
+          }
         }
       }
 
@@ -412,7 +440,6 @@ export class TrafficSystem {
       const bridgeY = getBridgeDeckHeight(a.x, a.z);
       a.y = bridgeY !== null ? Math.max(terrainY, bridgeY) : terrainY;
 
-      const camDistSq = (a.x - playerX) ** 2 + (a.z - playerZ) ** 2;
       a.rig.root.visible = camDistSq < cullSq;
       if (!a.rig.root.visible) continue;
 

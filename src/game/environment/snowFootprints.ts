@@ -26,6 +26,7 @@ export class SnowFootprintSystem {
   private lastStepX = 0;
   private lastStepZ = 0;
   private stepSide = 1;
+  private extraAnchors: Array<{ hasAnchor: boolean; wasOnGround: boolean; lastStepX: number; lastStepZ: number; stepSide: number }> = [];
 
   constructor(scene: THREE.Scene) {
     const geo = new THREE.BoxGeometry(0.19, 0.036, 0.34);
@@ -54,6 +55,9 @@ export class SnowFootprintSystem {
         age: 0,
         maxAge: 22,
       });
+    }
+    for (let i = 0; i < 4; i++) {
+      this.extraAnchors.push({ hasAnchor: false, wasOnGround: true, lastStepX: 0, lastStepZ: 0, stepSide: 1 });
     }
   }
 
@@ -88,12 +92,15 @@ export class SnowFootprintSystem {
       this.entries[i].active = false;
     }
     this.hasAnchor = false;
+    for (let i = 0; i < this.extraAnchors.length; i++) {
+      this.extraAnchors[i].hasAnchor = false;
+    }
     this.mesh.count = 0;
     this.mesh.visible = false;
   }
 
-  public update(
-    dt: number,
+  private trackPlayerAnchor(
+    anchor: { hasAnchor: boolean; wasOnGround: boolean; lastStepX: number; lastStepZ: number; stepSide: number },
     player: {
       x: number;
       y: number;
@@ -114,32 +121,78 @@ export class SnowFootprintSystem {
       player.onGround;
 
     if (canTrack) {
-      if (!this.wasOnGround) {
+      if (!anchor.wasOnGround) {
         this.stampLandingPair(player.x, player.y, player.z, player.heading, snowAmount);
-        this.lastStepX = player.x;
-        this.lastStepZ = player.z;
-        this.hasAnchor = true;
-      } else if (!this.hasAnchor) {
-        this.lastStepX = player.x;
-        this.lastStepZ = player.z;
-        this.hasAnchor = true;
+        anchor.lastStepX = player.x;
+        anchor.lastStepZ = player.z;
+        anchor.hasAnchor = true;
+      } else if (!anchor.hasAnchor) {
+        anchor.lastStepX = player.x;
+        anchor.lastStepZ = player.z;
+        anchor.hasAnchor = true;
       } else {
-        const dist = Math.hypot(player.x - this.lastStepX, player.z - this.lastStepZ);
+        const dist = Math.hypot(player.x - anchor.lastStepX, player.z - anchor.lastStepZ);
         if (dist >= STEP_SPACING) {
-          this.lastStepX = player.x;
-          this.lastStepZ = player.z;
-          this.stepSide = -this.stepSide;
+          anchor.lastStepX = player.x;
+          anchor.lastStepZ = player.z;
+          anchor.stepSide = -anchor.stepSide;
           const rightX = Math.cos(player.heading);
           const rightZ = -Math.sin(player.heading);
-          const fx = player.x + rightX * (this.stepSide * FOOT_OFFSET_X);
-          const fz = player.z + rightZ * (this.stepSide * FOOT_OFFSET_X);
+          const fx = player.x + rightX * (anchor.stepSide * FOOT_OFFSET_X);
+          const fz = player.z + rightZ * (anchor.stepSide * FOOT_OFFSET_X);
           this.placeSinglePrint(fx, fz, player.y, player.heading);
         }
       }
     } else {
-      this.hasAnchor = false;
+      anchor.hasAnchor = false;
     }
-    this.wasOnGround = player.onGround;
+    anchor.wasOnGround = player.onGround;
+  }
+
+  public update(
+    dt: number,
+    player: {
+      x: number;
+      y: number;
+      z: number;
+      heading: number;
+      onGround: boolean;
+      inInterior: boolean;
+      isSwimming: boolean;
+      inVehicle: boolean;
+    },
+    snowAmount: number,
+    extraPlayers?: Array<{
+      x: number;
+      y: number;
+      z: number;
+      heading: number;
+      onGround: boolean;
+      inInterior: boolean;
+      isSwimming: boolean;
+      inVehicle: boolean;
+    }>
+  ): void {
+    const mainAnchor = {
+      hasAnchor: this.hasAnchor,
+      wasOnGround: this.wasOnGround,
+      lastStepX: this.lastStepX,
+      lastStepZ: this.lastStepZ,
+      stepSide: this.stepSide,
+    };
+    this.trackPlayerAnchor(mainAnchor, player, snowAmount);
+    this.hasAnchor = mainAnchor.hasAnchor;
+    this.wasOnGround = mainAnchor.wasOnGround;
+    this.lastStepX = mainAnchor.lastStepX;
+    this.lastStepZ = mainAnchor.lastStepZ;
+    this.stepSide = mainAnchor.stepSide;
+
+    if (extraPlayers) {
+      const n = Math.min(extraPlayers.length, this.extraAnchors.length);
+      for (let i = 0; i < n; i++) {
+        this.trackPlayerAnchor(this.extraAnchors[i], extraPlayers[i], snowAmount);
+      }
+    }
 
     // Age and render active snow footprints
     let activeIdx = 0;

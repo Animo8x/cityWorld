@@ -31,6 +31,7 @@ export interface VirtualInputState {
 interface MobileControlsProps {
   language: Language;
   buttonScale?: number;
+  buttonOpacity?: number;
   inVehicle: boolean;
   inVehicleRole?: 'none' | 'driver' | 'passenger';
   isAirplane?: boolean;
@@ -60,6 +61,7 @@ interface MobileControlsProps {
 export const MobileControls: React.FC<MobileControlsProps> = ({
   language,
   buttonScale = 1,
+  buttonOpacity = 0.9,
   inVehicle,
   inVehicleRole = 'none',
   isAirplane = false,
@@ -181,7 +183,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   return (
     <div
       className="fixed inset-x-0 bottom-0 z-20 pointer-events-none flex items-end justify-between gap-2 px-2.5 pb-2.5 sm:px-4 sm:pb-5 pt-1 select-none"
-      style={{ touchAction: 'none' }}
+      style={{ touchAction: 'none', opacity: Math.max(0.3, Math.min(1, buttonOpacity)) }}
     >
       {/* LEFT CONTROL CLUSTER */}
       <div className="pointer-events-auto shrink-0" style={{ touchAction: 'none' }}>

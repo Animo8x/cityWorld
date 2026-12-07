@@ -49,7 +49,11 @@ import { getText } from '../i18n/translations';
 interface PauseModalProps {
   hud: HudSnapshot;
   buttonScale: number;
+  buttonOpacity: number;
   onSetButtonScale: (scale: number) => void;
+  onSetButtonOpacity: (opacity: number) => void;
+  onSetLocalPlayerNames: (names: [string, string, string, string]) => void;
+  onExitLocalSplitScreen?: () => void;
   onDownloadHtml: () => void;
   onResume: () => void;
   onStartMission: (id: string) => void;
@@ -77,7 +81,11 @@ const QUALITY_MODES: QualityMode[] = ['very_low', 'low', 'medium', 'high', 'ultr
 export const PauseModal: React.FC<PauseModalProps> = ({
   hud,
   buttonScale,
+  buttonOpacity,
   onSetButtonScale,
+  onSetButtonOpacity,
+  onSetLocalPlayerNames,
+  onExitLocalSplitScreen,
   onDownloadHtml,
   onResume,
   onStartMission,
@@ -99,6 +107,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   const [codeInput, setCodeInput] = useState('');
   const [codeFeedback, setCodeFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [nameInput, setNameInput] = useState(hud.multiplayer.customName || hud.multiplayer.playerName);
+  const [localNamesDraft, setLocalNamesDraft] = useState<[string, string, string, string]>(
+    hud.localSplit.playerNames
+  );
+  const [localNamesSavedNotice, setLocalNamesSavedNotice] = useState(false);
   const [nameSavedNotice, setNameSavedNotice] = useState(false);
   const [saveNotice, setSaveNotice] = useState(false);
   const [confirmResetSave, setConfirmResetSave] = useState(false);
@@ -132,7 +144,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           >
             <Settings className="w-3.5 h-3.5" /> {t.settingsTab}
           </button>
-          {!hud.story.active && (
+          {!hud.story.active && !hud.localSplit.active && (
             <>
               <button
                 onClick={() => setTab('multiplayer')}
@@ -365,6 +377,61 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           {tab === 'environment' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="p-4 rounded-lg bg-slate-950/70 border border-slate-800 space-y-4">
+                {hud.localSplit.active && onExitLocalSplitScreen && (
+                  <div className="p-3 rounded-lg bg-sky-950/60 border border-sky-500/50 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black text-sky-300">
+                        {t.localMpTitle} ({hud.localSplit.playerCount}P)
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-bold text-slate-200">{t.localMpNamesTitle}</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[0, 1, 2, 3].map((idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded px-2 py-1"
+                          >
+                            <span className="text-[10px] font-black text-amber-400 shrink-0">P{idx + 1}</span>
+                            <input
+                              type="text"
+                              maxLength={14}
+                              value={localNamesDraft[idx]}
+                              onChange={(e) => {
+                                const next = [...localNamesDraft] as [string, string, string, string];
+                                next[idx] = e.target.value;
+                                setLocalNamesDraft(next);
+                              }}
+                              className="w-full bg-transparent text-xs font-bold text-white focus:outline-none"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          onClick={() => {
+                            onSetLocalPlayerNames(localNamesDraft);
+                            setLocalNamesSavedNotice(true);
+                            setTimeout(() => setLocalNamesSavedNotice(false), 2000);
+                          }}
+                          className="px-3 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer"
+                        >
+                          {t.mpChangeName}
+                        </button>
+                        {localNamesSavedNotice && (
+                          <span className="text-[11px] font-bold text-emerald-400">{t.mpNameSaved}</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      onClick={onExitLocalSplitScreen}
+                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-black cursor-pointer shadow-lg"
+                    >
+                      <LogOut className="w-4 h-4" /> {t.exitSplitScreen}
+                    </button>
+                  </div>
+                )}
+
                 {hud.story.active && onExitStory && (
                   <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-500/60 space-y-2">
                     <button
@@ -471,6 +538,33 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     <button
                       onClick={() => onSetButtonScale(1)}
                       className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-300 cursor-pointer"
+                    >
+                      {t.buttonSizeReset}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Button Opacity */}
+                <div className="pt-3 border-t border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-white">{t.buttonOpacityLabel}</h4>
+                    <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[11px] font-black tabular-nums">
+                      {Math.round(buttonOpacity * 100)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={1.0}
+                      step={0.05}
+                      value={buttonOpacity}
+                      onChange={(e) => onSetButtonOpacity(Number(e.target.value))}
+                      className="flex-1 accent-sky-400 cursor-pointer"
+                    />
+                    <button
+                      onClick={() => onSetButtonOpacity(0.9)}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-300 cursor-pointer shrink-0"
                     >
                       {t.buttonSizeReset}
                     </button>
@@ -623,7 +717,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     onClick={onDownloadHtml}
                     className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-cyan-200 text-xs font-black cursor-pointer"
                   >
-                    <Download className="w-4 h-4 text-cyan-300" /> {t.downloadHtmlBtn} (v16)
+                    <Download className="w-4 h-4 text-cyan-300" /> {t.downloadHtmlBtn} (20v)
                   </button>
                   <p className="text-[11px] text-slate-400">{t.downloadHtmlHint}</p>
                 </div>

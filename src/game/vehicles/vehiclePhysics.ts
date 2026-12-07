@@ -473,6 +473,14 @@ export function resolveVehiclePairCollision(
   return { collided: true, contactX, contactZ, impactSpeed, dmgA, dmgB };
 }
 
+export interface ExtraDriverEntry {
+  vehicle: WorldVehicle;
+  input: { throttle: number; steer: number; handbrake: boolean; climb?: number };
+  firstPerson: boolean;
+  onCollision: (intensity: number) => void;
+  onHitWorldBorder?: () => void;
+}
+
 export class VehicleManager {
   public vehicles: WorldVehicle[] = [];
   private scene: THREE.Scene;
@@ -498,6 +506,8 @@ export class VehicleManager {
   private lastIsNight: boolean | null = null;
   private _dummy = new THREE.Object3D();
   private _color = new THREE.Color();
+  private _driverMap = new Map<WorldVehicle, ExtraDriverEntry>();
+  private _driverList: ExtraDriverEntry[] = [];
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -753,12 +763,36 @@ export class VehicleManager {
     onHitWorldBorder?: () => void,
     focusX = 0,
     focusZ = 0,
-    firstPerson = false
+    firstPerson = false,
+    extraDrivers?: ExtraDriverEntry[]
   ): void {
     this.signalTimer += dt;
     const blinkOn = Math.floor(this.signalTimer * 2.5) % 2 === 0;
     const rainGripFactor = weather === 'rain' ? 0.72 : weather === 'snow' ? 0.88 : 1.0;
     let activeSpotUsed = false;
+
+    this._driverMap.clear();
+    this._driverList.length = 0;
+    if (activeVehicle) {
+      const mainEntry: ExtraDriverEntry = {
+        vehicle: activeVehicle,
+        input,
+        firstPerson,
+        onCollision,
+        onHitWorldBorder,
+      };
+      this._driverMap.set(activeVehicle, mainEntry);
+      this._driverList.push(mainEntry);
+    }
+    if (extraDrivers && extraDrivers.length > 0) {
+      for (let i = 0; i < extraDrivers.length; i++) {
+        const ed = extraDrivers[i];
+        if (!this._driverMap.has(ed.vehicle)) {
+          this._driverMap.set(ed.vehicle, ed);
+          this._driverList.push(ed);
+        }
+      }
+    }
 
     const nightTransitioned = this.lastIsNight !== null && this.lastIsNight !== isNight;
     if (this.lastIsNight === null || nightTransitioned) {
@@ -773,6 +807,13 @@ export class VehicleManager {
     }
 
     for (const v of this.vehicles) {
+      const driver = this._driverMap.get(v) ?? null;
+      const isDriven = driver !== null;
+      const drvInput = driver ? driver.input : input;
+      const drvFirstPerson = driver ? driver.firstPerson : false;
+      const drvOnCollision = driver ? driver.onCollision : onCollision;
+      const drvOnBorder = driver ? driver.onHitWorldBorder : onHitWorldBorder;
+
       if (!v.occupiedByPlayer && !v.headlightsManualOverride) {
         v.headlightsOn = isNight;
       }
@@ -799,7 +840,7 @@ export class VehicleManager {
         }
         if (v.rig.thrusterGlowMat) {
           v.rig.thrusterGlowMat.emissiveIntensity =
-            v.exploded ? 0 : 1.1 + v.wingProgress * 2.2 + (v === activeVehicle ? Math.abs(v.forwardSpeed) * 0.025 : 0);
+            v.exploded ? 0 : 1.1 + v.wingProgress * 2.2 + (isDriven ? Math.abs(v.forwardSpeed) * 0.025 : 0);
         }
       }
 
@@ -813,7 +854,7 @@ export class VehicleManager {
           v.robotProgress,
           v.robotWalkPhase,
           v.robotRecoil,
-          Boolean(v === activeVehicle && firstPerson)
+          Boolean(isDriven && drvFirstPerson)
         );
       }
 
@@ -821,7 +862,7 @@ export class VehicleManager {
       const canFlyMode = isPlane || (isFlyingCar && (v.wingsDeployed || v.y > terrainFloorNow + 0.55));
       const isAirborne = canFlyMode && v.y > terrainFloorNow + 0.45;
 
-      if (v === activeVehicle && !v.exploded) {
+      if (isDriven && !v.exploded) {
         if (inRobotWalkMode) {
           // Bipedal Mech Walking, On-the-Spot Turning & Hydraulic Jump
           const walkMaxSpeed =
@@ -834,8 +875,8 @@ export class VehicleManager {
                   : v.classId === 'mech_viper'
                     ? 22
                     : 20;
-          v.steerAngle = THREE.MathUtils.damp(v.steerAngle, input.steer * 0.4, 10, dt);
-          v.heading += input.steer * 2.55 * dt;
+          v.steerAngle = THREE.MathUtils.damp(v.steerAngle, drvInput.steer * 0.4, 10, dt);
+          v.heading += drvInput.steer * 2.55 * dt;
 
           const fwdX = Math.sin(v.heading);
           const fwdZ = Math.cos(v.heading);
@@ -846,10 +887,10 @@ export class VehicleManager {
           let latSpeed = v.vx * rightX + v.vz * rightZ;
 
           v.braking = false;
-          if (input.throttle > 0.05) {
-            fSpeed = THREE.MathUtils.damp(fSpeed, input.throttle * walkMaxSpeed, 8.5, dt);
-          } else if (input.throttle < -0.05) {
-            fSpeed = THREE.MathUtils.damp(fSpeed, input.throttle * 12, 9.0, dt);
+          if (drvInput.throttle > 0.05) {
+            fSpeed = THREE.MathUtils.damp(fSpeed, drvInput.throttle * walkMaxSpeed, 8.5, dt);
+          } else if (drvInput.throttle < -0.05) {
+            fSpeed = THREE.MathUtils.damp(fSpeed, drvInput.throttle * 12, 9.0, dt);
           } else {
             fSpeed = THREE.MathUtils.damp(fSpeed, 0, 12.0, dt);
           }
@@ -861,7 +902,7 @@ export class VehicleManager {
           v.drifting = false;
 
           // Mech Jump on Space / Handbrake / Climb
-          const wantJump = input.handbrake || (input.climb ?? 0) > 0.1;
+          const wantJump = drvInput.handbrake || (drvInput.climb ?? 0) > 0.1;
           const bridgeFloor = getBridgeDeckHeight(v.x, v.z);
           const curFloor = bridgeFloor !== null && v.y >= bridgeFloor - 1.5 ? Math.max(terrainFloorNow, bridgeFloor) : terrainFloorNow;
           if (wantJump && v.y <= curFloor + 0.14 && v.vy <= 0.2) {
@@ -875,17 +916,17 @@ export class VehicleManager {
             v.robotWalkPhase = THREE.MathUtils.damp(v.robotWalkPhase, restPhase, 10, dt);
           }
 
-          v.pitch = THREE.MathUtils.damp(v.pitch, -input.throttle * 0.04, 10, dt);
+          v.pitch = THREE.MathUtils.damp(v.pitch, -drvInput.throttle * 0.04, 10, dt);
           v.roll = THREE.MathUtils.damp(v.roll, 0, 10, dt);
         } else {
-          const climbInput = input.climb ?? (input.handbrake ? 1 : 0);
+          const climbInput = drvInput.climb ?? (drvInput.handbrake ? 1 : 0);
           // Auto-deploy wings when player holds Climb while speeding in a Golden Flying Car
           if (isFlyingCar && !v.wingsDeployed && climbInput > 0.1 && Math.abs(v.forwardSpeed) > 16) {
             v.wingsDeployed = true;
           }
 
-          const accel = input.throttle > 0 ? spec.acceleration : spec.braking;
-          const targetSteer = input.steer * (canFlyMode ? 0.64 : 0.54);
+          const accel = drvInput.throttle > 0 ? spec.acceleration : spec.braking;
+          const targetSteer = drvInput.steer * (canFlyMode ? 0.64 : 0.54);
           v.steerAngle = THREE.MathUtils.damp(v.steerAngle, targetSteer, canFlyMode ? 7 : 10, dt);
 
           const fwdX = Math.sin(v.heading);
@@ -897,20 +938,20 @@ export class VehicleManager {
           let latSpeed = v.vx * rightX + v.vz * rightZ;
 
           v.braking = false;
-          if (input.throttle > 0.05) {
-            fSpeed += input.throttle * accel * dt;
-          } else if (input.throttle < -0.05) {
+          if (drvInput.throttle > 0.05) {
+            fSpeed += drvInput.throttle * accel * dt;
+          } else if (drvInput.throttle < -0.05) {
             if (fSpeed > 1.5) {
               fSpeed = Math.max(0, fSpeed - spec.braking * dt);
               v.braking = true;
             } else {
-              fSpeed += input.throttle * spec.acceleration * 0.65 * dt;
+              fSpeed += drvInput.throttle * spec.acceleration * 0.65 * dt;
             }
           } else {
             fSpeed = THREE.MathUtils.damp(fSpeed, isAirborne ? 34 : 0, canFlyMode ? 0.45 : isBike ? 1.8 : 1.35, dt);
           }
 
-          if (input.handbrake && !canFlyMode) {
+          if (drvInput.handbrake && !canFlyMode) {
             fSpeed = THREE.MathUtils.damp(fSpeed, 0, 2.8, dt);
             v.braking = true;
           }
@@ -922,17 +963,17 @@ export class VehicleManager {
             : Math.min(1, Math.abs(fSpeed) / (isBike ? 2.5 : 6.5));
           const dirSign = fSpeed >= -0.2 ? 1 : -1;
           const turnRate =
-            v.steerAngle * spec.steeringSpeed * speedFactor * dirSign * (!canFlyMode && input.handbrake ? 1.35 : 1.0);
+            v.steerAngle * spec.steeringSpeed * speedFactor * dirSign * (!canFlyMode && drvInput.handbrake ? 1.35 : 1.0);
           v.heading += turnRate * dt;
 
           const gripLambda = canFlyMode
             ? 5.5
-            : input.handbrake
+            : drvInput.handbrake
               ? 2.2 * rainGripFactor
               : (1 - spec.driftGrip) * 65 * rainGripFactor + 3.5;
           latSpeed = THREE.MathUtils.damp(latSpeed, 0, gripLambda, dt);
 
-          v.drifting = !isBike && !canFlyMode && (Math.abs(latSpeed) > 3.8 || (input.handbrake && Math.abs(fSpeed) > 8));
+          v.drifting = !isBike && !canFlyMode && (Math.abs(latSpeed) > 3.8 || (drvInput.handbrake && Math.abs(fSpeed) > 8));
 
           const newFwdX = Math.sin(v.heading);
           const newFwdZ = Math.cos(v.heading);
@@ -952,7 +993,7 @@ export class VehicleManager {
                 v.vy = THREE.MathUtils.damp(v.vy, 17, 4.5, dt);
               } else if (climbInput < -0.1) {
                 v.vy = THREE.MathUtils.damp(v.vy, -14, 4.5, dt);
-              } else if (v.y <= terrainFloorNow + 0.25 && fSpeed > (isFlyingCar ? 42 : 38) && input.throttle > 0.2) {
+              } else if (v.y <= terrainFloorNow + 0.25 && fSpeed > (isFlyingCar ? 42 : 38) && drvInput.throttle > 0.2) {
                 v.vy = 6.8;
               } else if (v.y > terrainFloorNow + 0.35) {
                 v.vy = THREE.MathUtils.damp(v.vy, 0, 4.0, dt);
@@ -973,7 +1014,7 @@ export class VehicleManager {
             v.pitch = THREE.MathUtils.damp(v.pitch, targetPlanePitch, 6, dt);
             v.roll = THREE.MathUtils.damp(v.roll, targetPlaneRoll, 6, dt);
           } else {
-            const targetPitch = -input.throttle * 0.045 + (v.braking ? 0.055 : 0);
+            const targetPitch = -drvInput.throttle * 0.045 + (v.braking ? 0.055 : 0);
             const leanFactor = isBike || v.classId === 'motorcycle' ? -0.35 : -0.14;
             const targetRoll = v.steerAngle * Math.min(1, Math.abs(fSpeed) / 14) * leanFactor;
             v.pitch = THREE.MathUtils.damp(v.pitch, targetPitch, 9, dt);
@@ -999,7 +1040,7 @@ export class VehicleManager {
 
       // Spin airplane propeller
       if (isPlane && v.rig.propellerPivot && !v.exploded) {
-        const rpmSpeed = v === activeVehicle ? 16 + Math.abs(v.forwardSpeed) * 0.9 : Math.abs(v.forwardSpeed) * 0.8;
+        const rpmSpeed = isDriven ? 16 + Math.abs(v.forwardSpeed) * 0.9 : Math.abs(v.forwardSpeed) * 0.8;
         v.rig.propellerPivot.rotation.z += rpmSpeed * dt;
       }
 
@@ -1010,7 +1051,7 @@ export class VehicleManager {
       }
 
       const isResting =
-        v !== activeVehicle &&
+        !isDriven &&
         !v.exploded &&
         !canFlyMode &&
         Math.abs(v.vx) < 0.01 &&
@@ -1022,8 +1063,6 @@ export class VehicleManager {
         (!isRobotCar || (Math.abs(v.robotProgress - (v.robotTransformed ? 1 : 0)) < 0.005 && v.robotRecoil < 0.01));
 
       if (!isResting) {
-        // World border limits: ground vehicles stay within Mainland or Auroria;
-        // Airplanes & Winged Flying Cars unlock full airspace to travel between CityWorld, Island & Auroria Rich Country!
         const rawNextX = v.x + v.vx * dt;
         const rawNextZ = v.z + v.vz * dt;
         const inRichCountryArea = v.x >= RICH_COUNTRY_BOUNDS.minX - 5 && v.x <= RICH_COUNTRY_BOUNDS.maxX + 5;
@@ -1034,10 +1073,10 @@ export class VehicleManager {
         const nextX = THREE.MathUtils.clamp(rawNextX, minX, maxX);
         const nextZ = THREE.MathUtils.clamp(rawNextZ, minZ, maxZ);
 
-        if (v === activeVehicle && (nextX !== rawNextX || nextZ !== rawNextZ)) {
+        if (isDriven && (nextX !== rawNextX || nextZ !== rawNextZ)) {
           v.vx *= 0.2;
           v.vz *= 0.2;
-          if (onHitWorldBorder) onHitWorldBorder();
+          if (drvOnBorder) drvOnBorder();
         }
 
         const radius = isPlane ? 2.1 : spec.width * 0.55;
@@ -1068,9 +1107,9 @@ export class VehicleManager {
             const contactZ = v.z - hitDirZ * 2;
             const sev = Math.min(0.85, (impactSpeed / 28) * (isBike ? 1.5 : canFlyMode ? 0.45 : 1.0));
             applyWorldPointDent(v.rig, v.x, v.z, v.heading, contactX, contactZ, sev);
-            if (v === activeVehicle && v.crashCooldown <= 0) {
+            if (isDriven && v.crashCooldown <= 0) {
               v.crashCooldown = canFlyMode ? 0.9 : 0.25;
-              onCollision(Math.min(1, impactSpeed / 28));
+              drvOnCollision(Math.min(1, impactSpeed / 28));
               const rawDmg = computeSpeedDamage(impactSpeed, 1.0, isBike ? 3.2 : canFlyMode ? 0.35 : 1.0);
               const safeDmg = canFlyMode ? Math.min(22, rawDmg) : rawDmg;
               this.applyDamage(v, safeDmg, onVehicleExploded);
@@ -1092,13 +1131,13 @@ export class VehicleManager {
         if (canFlyMode) {
           if (v.y <= supportY) {
             v.y = supportY;
-            if (v.vy < -24 && v === activeVehicle && v.crashCooldown <= 0) {
+            if (v.vy < -24 && isDriven && v.crashCooldown <= 0) {
               v.crashCooldown = 0.85;
-              onCollision(Math.min(1, Math.abs(v.vy) / 28));
+              drvOnCollision(Math.min(1, Math.abs(v.vy) / 28));
               this.applyDamage(v, Math.min(32, Math.round(Math.abs(v.vy + 18) * 1.4)), onVehicleExploded);
             }
             v.vy = Math.max(0, v.vy);
-          } else if (v !== activeVehicle && v.y > supportY + 0.05) {
+          } else if (!isDriven && v.y > supportY + 0.05) {
             v.vy -= 18 * dt;
             v.y = Math.max(supportY, v.y + v.vy * dt);
           }
@@ -1106,8 +1145,8 @@ export class VehicleManager {
           v.vy -= 22 * dt;
           v.y += v.vy * dt;
           if (v.y <= supportY) {
-            if (v.vy < -8 && v === activeVehicle) {
-              onCollision(Math.min(1, Math.abs(v.vy) / 18));
+            if (v.vy < -8 && isDriven) {
+              drvOnCollision(Math.min(1, Math.abs(v.vy) / 18));
             }
             v.y = supportY;
             v.vy = 0;
@@ -1155,7 +1194,7 @@ export class VehicleManager {
         }
       }
 
-      if (v === activeVehicle && lightsActive && !isBike) {
+      if (isDriven && !activeSpotUsed && lightsActive && !isBike) {
         activeSpotUsed = true;
         const sinH = Math.sin(v.heading);
         const cosH = Math.cos(v.heading);
@@ -1168,8 +1207,13 @@ export class VehicleManager {
       }
 
       if (v.rig.underglowLight) {
-        const dSq = (v.x - focusX) * (v.x - focusX) + (v.z - focusZ) * (v.z - focusZ);
-        const showUnderglow = !v.exploded && (v === activeVehicle || dSq < 3025);
+        let minUnderSq = (v.x - focusX) * (v.x - focusX) + (v.z - focusZ) * (v.z - focusZ);
+        for (let dIdx = 0; dIdx < this._driverList.length; dIdx++) {
+          const dv = this._driverList[dIdx].vehicle;
+          const dSq = (v.x - dv.x) * (v.x - dv.x) + (v.z - dv.z) * (v.z - dv.z);
+          if (dSq < minUnderSq) minUnderSq = dSq;
+        }
+        const showUnderglow = !v.exploded && (isDriven || minUnderSq < 3025);
         v.rig.underglowLight.visible = showUnderglow;
         if (showUnderglow) {
           v.rig.underglowLight.intensity = isNight ? 8.5 : 5.5;
@@ -1216,23 +1260,29 @@ export class VehicleManager {
       this.activeHeadlightSpot.visible = false;
     }
 
-    // Active player vehicle vs parked WorldVehicles physical collision
-    if (activeVehicle) {
+    // Active driver vehicles vs parked / other vehicles physical collision
+    for (let dIdx = 0; dIdx < this._driverList.length; dIdx++) {
+      const drvEntry = this._driverList[dIdx];
+      const drvVeh = drvEntry.vehicle;
       for (const other of this.vehicles) {
-        if (other === activeVehicle) continue;
+        if (other === drvVeh) continue;
+        // Avoid double-resolving a pair of simultaneously driven vehicles
+        const otherDrv = this._driverMap.get(other);
+        if (otherDrv && drvVeh.id > other.id) continue;
+
         const aWrap: CollidableVehicle = {
-          x: activeVehicle.x,
-          y: activeVehicle.y,
-          z: activeVehicle.z,
-          heading: activeVehicle.heading,
-          vx: activeVehicle.vx,
-          vz: activeVehicle.vz,
-          mass: activeVehicle.rig.spec.mass,
-          length: activeVehicle.rig.spec.length,
-          width: activeVehicle.rig.spec.width,
-          hp: activeVehicle.hp,
-          exploded: activeVehicle.exploded,
-          rig: activeVehicle.rig,
+          x: drvVeh.x,
+          y: drvVeh.y,
+          z: drvVeh.z,
+          heading: drvVeh.heading,
+          vx: drvVeh.vx,
+          vz: drvVeh.vz,
+          mass: drvVeh.rig.spec.mass,
+          length: drvVeh.rig.spec.length,
+          width: drvVeh.rig.spec.width,
+          hp: drvVeh.hp,
+          exploded: drvVeh.exploded,
+          rig: drvVeh.rig,
         };
         const bWrap: CollidableVehicle = {
           x: other.x,
@@ -1250,17 +1300,18 @@ export class VehicleManager {
         };
         const res = resolveVehiclePairCollision(aWrap, bWrap);
         if (res.collided) {
-          activeVehicle.x = aWrap.x;
-          activeVehicle.z = aWrap.z;
-          activeVehicle.vx = aWrap.vx;
-          activeVehicle.vz = aWrap.vz;
+          drvVeh.x = aWrap.x;
+          drvVeh.z = aWrap.z;
+          drvVeh.vx = aWrap.vx;
+          drvVeh.vz = aWrap.vz;
           other.x = bWrap.x;
           other.z = bWrap.z;
           other.vx = bWrap.vx;
           other.vz = bWrap.vz;
           if (res.impactSpeed > 2.0) {
-            onCollision(Math.min(1, res.impactSpeed / 26));
-            this.applyDamage(activeVehicle, res.dmgA, onVehicleExploded);
+            drvEntry.onCollision(Math.min(1, res.impactSpeed / 26));
+            otherDrv?.onCollision(Math.min(1, res.impactSpeed / 26));
+            this.applyDamage(drvVeh, res.dmgA, onVehicleExploded);
             this.applyDamage(other, res.dmgB, onVehicleExploded);
           }
         }

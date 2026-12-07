@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, Download, Globe, RotateCcw, Save, Users } from 'lucide-react';
+import { BookOpen, Download, Gamepad2, Globe, RotateCcw, Save, Users, X } from 'lucide-react';
 import { Language } from '../game/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { getText } from '../i18n/translations';
@@ -11,11 +11,14 @@ interface TitleScreenProps {
   savedMissions: number;
   totalMissions: number;
   storyCompleted: boolean;
+  localPlayerNames: [string, string, string, string];
   onSetLanguage: (lang: Language) => void;
   onStart: () => void;
   onStartStory: () => void;
   onNewGame: () => void;
   onOpenMultiplayer: () => void;
+  onStartLocalSplitScreen: (count: 2 | 3 | 4) => void;
+  onSetLocalPlayerNames: (names: [string, string, string, string]) => void;
   onDownloadHtml: () => void;
 }
 
@@ -26,20 +29,30 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   savedMissions,
   totalMissions,
   storyCompleted,
+  localPlayerNames,
   onSetLanguage,
   onStart,
   onStartStory,
   onNewGame,
   onOpenMultiplayer,
+  onStartLocalSplitScreen,
+  onSetLocalPlayerNames,
   onDownloadHtml,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const [showLocalMpPicker, setShowLocalMpPicker] = useState(false);
+  const [nameDrafts, setNameDrafts] = useState<[string, string, string, string]>(localPlayerNames);
   const [confirmReset, setConfirmReset] = useState(false);
   const t = getText(language);
 
   useEffect(() => {
+    setNameDrafts(localPlayerNames);
+  }, [localPlayerNames]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (showLocalMpPicker || showIOSGuide) return;
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         onStart();
@@ -47,7 +60,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onStart]);
+  }, [onStart, showLocalMpPicker, showIOSGuide]);
+
+  const launchSplit = (count: 2 | 3 | 4) => {
+    onSetLocalPlayerNames(nameDrafts);
+    setShowLocalMpPicker(false);
+    onStartLocalSplitScreen(count);
+  };
 
   return (
     <div
@@ -102,12 +121,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             {t.titleDesc}
           </p>
           <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded bg-slate-900/85 border border-cyan-400/40 text-[11px] font-bold text-cyan-300">
-            <span>v16</span>
+            <span>20v</span>
             <span className="text-slate-400">·</span>
             <span>
               {language === 'ar'
-                ? 'صالة بلاي ستيشن 5 (8 ألعاب + آلات بسكويت وعصير) + طقس الثلج'
-                : 'PS5 Lounge (8 Games + $1 Vending Machines) + Snow Weather'}
+                ? 'اللعب الجماعي المحلي (تقسيم شاشة 2–4 لاعبين) + صالة PS5 + طقس الثلج'
+                : 'Local Split Screen Multiplayer (2–4P) + PS5 Lounge + Snow Weather'}
             </span>
           </div>
         </div>
@@ -133,17 +152,27 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         )}
 
         <div className="flex flex-wrap items-center gap-3">
+          {/* Independent Single Player Entry */}
           <button
             onClick={onStart}
-            className="px-7 py-3.5 md:px-8 md:py-4 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 font-extrabold text-base md:text-lg tracking-wide uppercase shadow-xl transition-transform cursor-pointer"
+            className="px-7 py-3.5 md:px-8 md:py-4 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 font-extrabold text-base md:text-lg tracking-wide uppercase shadow-xl transition-transform cursor-pointer whitespace-nowrap"
           >
             {hasSavedGame ? t.continueWorld : t.enterWorld}
+          </button>
+
+          {/* Standalone Local Multiplayer Button */}
+          <button
+            onClick={() => setShowLocalMpPicker(true)}
+            className="flex items-center gap-2 px-6 py-3.5 md:px-7 md:py-4 rounded-lg bg-sky-500 hover:bg-sky-400 active:scale-[0.99] text-slate-950 font-extrabold text-base md:text-lg tracking-wide shadow-xl border border-sky-200 transition-transform cursor-pointer whitespace-nowrap"
+          >
+            <Gamepad2 className="w-5 h-5" />
+            <span>{t.localMpBtn}</span>
           </button>
 
           <button
             onClick={onStartStory}
             title={t.storyModeBtn}
-            className="flex items-center gap-2 px-6 py-3.5 md:px-7 md:py-4 rounded-lg font-extrabold text-base md:text-lg tracking-wide shadow-xl border transition-transform bg-cyan-500 hover:bg-cyan-400 active:scale-[0.99] text-slate-950 border-cyan-200 cursor-pointer"
+            className="flex items-center gap-2 px-6 py-3.5 md:px-7 md:py-4 rounded-lg font-extrabold text-base md:text-lg tracking-wide shadow-xl border transition-transform bg-cyan-500 hover:bg-cyan-400 active:scale-[0.99] text-slate-950 border-cyan-200 cursor-pointer whitespace-nowrap"
           >
             <BookOpen className="w-5 h-5" />
             <span>{t.storyModeBtn}</span>
@@ -154,7 +183,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
           <button
             onClick={onOpenMultiplayer}
-            className="flex items-center gap-2 px-6 py-3.5 md:px-7 md:py-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-extrabold text-base md:text-lg tracking-wide shadow-xl border border-emerald-200 transition-transform cursor-pointer"
+            className="flex items-center gap-2 px-6 py-3.5 md:px-7 md:py-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-extrabold text-base md:text-lg tracking-wide shadow-xl border border-emerald-200 transition-transform cursor-pointer whitespace-nowrap"
           >
             <Users className="w-5 h-5" />
             <span>{t.multiplayerBtn}</span>
@@ -163,7 +192,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           {hasSavedGame && !confirmReset && (
             <button
               onClick={() => setConfirmReset(true)}
-              className="flex items-center gap-1.5 px-4 py-3.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-600 text-slate-200 font-bold text-xs md:text-sm shadow-lg cursor-pointer"
+              className="flex items-center gap-1.5 px-4 py-3.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-600 text-slate-200 font-bold text-xs md:text-sm shadow-lg cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-4 h-4 text-rose-400" />
               <span>{t.startNewGame}</span>
@@ -193,7 +222,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
           <button
             onClick={onDownloadHtml}
-            className="flex items-center gap-2 px-4 py-3.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-cyan-400/60 text-cyan-300 font-bold text-xs md:text-sm shadow-lg cursor-pointer"
+            className="flex items-center gap-2 px-4 py-3.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-cyan-400/60 text-cyan-300 font-bold text-xs md:text-sm shadow-lg cursor-pointer whitespace-nowrap"
             title={t.downloadHtmlHint}
           >
             <Download className="w-4 h-4" />
@@ -203,7 +232,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           {!isInstalled && isInstallable && (
             <button
               onClick={install}
-              className="flex items-center gap-2 px-5 py-3.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-sky-400/70 text-sky-300 font-bold text-sm shadow-lg cursor-pointer"
+              className="flex items-center gap-2 px-5 py-3.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-sky-400/70 text-sky-300 font-bold text-sm shadow-lg cursor-pointer whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
               <span>{t.installApp}</span>
@@ -213,7 +242,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           {!isInstalled && !isInstallable && isIOS && (
             <button
               onClick={() => setShowIOSGuide(true)}
-              className="flex items-center gap-2 px-4 py-3.5 rounded-lg bg-slate-900/90 border border-sky-400/70 text-sky-300 font-bold text-sm shadow-lg cursor-pointer"
+              className="flex items-center gap-2 px-4 py-3.5 rounded-lg bg-slate-900/90 border border-sky-400/70 text-sky-300 font-bold text-sm shadow-lg cursor-pointer whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
               <span>{t.addToHome}</span>
@@ -225,6 +254,100 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           {t.titleHint}
         </div>
       </div>
+
+      {/* Local Multiplayer Split-Screen Picker Modal (Strictly separate from Single Player) */}
+      {showLocalMpPicker && (
+        <div className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-4 pointer-events-auto">
+          <div className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-base md:text-lg font-black text-white">{t.localMpTitle}</h3>
+                <p className="text-xs text-slate-400 mt-0.5">{t.localMpSub}</p>
+              </div>
+              <button
+                onClick={() => setShowLocalMpPicker(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                aria-label={t.cancelLabel}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+              {/* 3 Split Screen Player Count Options */}
+              <div className="flex flex-col gap-2.5">
+                <button
+                  onClick={() => launchSplit(2)}
+                  className="flex items-center justify-between gap-3 p-4 rounded-xl bg-slate-950 hover:bg-slate-800 border border-amber-500/60 text-start cursor-pointer"
+                >
+                  <div>
+                    <div className="text-sm md:text-base font-black text-amber-300">{t.player2Split}</div>
+                    <div className="text-xs text-slate-400 mt-0.5">{t.player2Desc}</div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-0.5 w-9 h-7 p-0.5 rounded border border-amber-400/60 bg-slate-900 shrink-0">
+                    <div className="bg-amber-400/80 rounded-[2px]" />
+                    <div className="bg-emerald-400/80 rounded-[2px]" />
+                  </div>
+                </button>
+
+                <button
+                  onClick={() => launchSplit(3)}
+                  className="flex items-center justify-between gap-3 p-4 rounded-xl bg-slate-950 hover:bg-slate-800 border border-sky-500/60 text-start cursor-pointer"
+                >
+                  <div>
+                    <div className="text-sm md:text-base font-black text-sky-300">{t.player3Split}</div>
+                    <div className="text-xs text-slate-400 mt-0.5">{t.player3Desc}</div>
+                  </div>
+                  <div className="grid grid-cols-2 grid-rows-2 gap-0.5 w-9 h-7 p-0.5 rounded border border-sky-400/60 bg-slate-900 shrink-0">
+                    <div className="bg-amber-400/80 rounded-[2px]" />
+                    <div className="bg-emerald-400/80 rounded-[2px]" />
+                    <div className="col-span-2 bg-sky-400/80 rounded-[2px]" />
+                  </div>
+                </button>
+
+                <button
+                  onClick={() => launchSplit(4)}
+                  className="flex items-center justify-between gap-3 p-4 rounded-xl bg-slate-950 hover:bg-slate-800 border border-emerald-500/60 text-start cursor-pointer"
+                >
+                  <div>
+                    <div className="text-sm md:text-base font-black text-emerald-300">{t.player4Split}</div>
+                    <div className="text-xs text-slate-400 mt-0.5">{t.player4Desc}</div>
+                  </div>
+                  <div className="grid grid-cols-2 grid-rows-2 gap-0.5 w-9 h-7 p-0.5 rounded border border-emerald-400/60 bg-slate-900 shrink-0">
+                    <div className="bg-amber-400/80 rounded-[2px]" />
+                    <div className="bg-emerald-400/80 rounded-[2px]" />
+                    <div className="bg-sky-400/80 rounded-[2px]" />
+                    <div className="bg-rose-400/80 rounded-[2px]" />
+                  </div>
+                </button>
+              </div>
+
+              {/* Player Names Editor */}
+              <div className="pt-3 border-t border-slate-800 space-y-2">
+                <div className="text-xs font-bold text-slate-200">{t.localMpNamesTitle}</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div key={idx} className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                      <span className="text-[10px] font-black text-amber-400 shrink-0">P{idx + 1}</span>
+                      <input
+                        type="text"
+                        maxLength={14}
+                        value={nameDrafts[idx]}
+                        onChange={(e) => {
+                          const next = [...nameDrafts] as [string, string, string, string];
+                          next[idx] = e.target.value;
+                          setNameDrafts(next);
+                        }}
+                        className="w-full bg-transparent text-xs font-bold text-white focus:outline-none"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showIOSGuide && (
         <div className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-5 pointer-events-auto">
@@ -249,3 +372,4 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     </div>
   );
 };
+

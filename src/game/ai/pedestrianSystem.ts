@@ -305,9 +305,18 @@ export class PedestrianSystem {
     playerSpeed: number,
     playerInVehicle: boolean,
     cullDist: number,
-    onVehicleHitPedestrian: (killed: boolean) => void
+    onVehicleHitPedestrian: (killed: boolean) => void,
+    extraFocus?: Array<{
+      x: number;
+      y: number;
+      z: number;
+      speed: number;
+      inVehicle: boolean;
+      onVehicleHitPedestrian?: (killed: boolean) => void;
+    }>
   ): void {
     const cullSq = cullDist * cullDist;
+    const extraLen = extraFocus ? extraFocus.length : 0;
     for (let i = 0; i < this.activeLimit; i++) {
       const p = this.peds[i];
       if (p.fallTimer > 0) {
@@ -339,8 +348,14 @@ export class PedestrianSystem {
       const dzp = p.z - playerZ;
       const dy = Math.abs(playerY - p.y);
       const distSq = dxp * dxp + dzp * dzp;
+      let minDistSq = distSq;
+      for (let f = 0; f < extraLen; f++) {
+        const ef = extraFocus![f];
+        const dSq = (p.x - ef.x) ** 2 + (p.z - ef.z) ** 2;
+        if (dSq < minDistSq) minDistSq = dSq;
+      }
 
-      p.root.visible = distSq < cullSq;
+      p.root.visible = minDistSq < cullSq;
       if (!p.root.visible) continue;
 
       if (p.ejectStumbleTimer > 0) {
@@ -357,19 +372,45 @@ export class PedestrianSystem {
         p.z += (dzp / d) * (0.95 - d);
       }
 
-      // Flee if a fast vehicle approaches closely at ground height (ignore high-flying planes!)
+      // Flee / hit for main player
       if (playerInVehicle && distSq < 90 && dy < 8.5 && playerSpeed > 11) {
         p.panicTimer = 4.0;
         p.idleTimer = 0;
         p.heading = Math.atan2(dxp, dzp);
       }
-
-      // Only a fast vehicle collision at street elevation hurts pedestrians (flying aircraft pass cleanly overhead)
       if (playerInVehicle && distSq < 2.2 && dy < 2.3 && playerSpeed > 10.5) {
         const res = this.damagePedestrian(p.id, 40, playerX, playerZ);
         onVehicleHitPedestrian(res.killed);
         continue;
       }
+
+      // Check extra split-screen players
+      let hitByExtra = false;
+      for (let f = 0; f < extraLen; f++) {
+        const ef = extraFocus![f];
+        const ex = p.x - ef.x;
+        const ez = p.z - ef.z;
+        const eDistSq = ex * ex + ez * ez;
+        if (eDistSq > 100) continue;
+        const eDy = Math.abs(ef.y - p.y);
+        if (!ef.inVehicle && eDistSq < 0.85 && eDy < 2.2) {
+          const d = Math.sqrt(eDistSq) || 0.1;
+          p.x += (ex / d) * (0.95 - d);
+          p.z += (ez / d) * (0.95 - d);
+        }
+        if (ef.inVehicle && eDistSq < 90 && eDy < 8.5 && ef.speed > 11) {
+          p.panicTimer = 4.0;
+          p.idleTimer = 0;
+          p.heading = Math.atan2(ex, ez);
+        }
+        if (ef.inVehicle && eDistSq < 2.2 && eDy < 2.3 && ef.speed > 10.5) {
+          const res = this.damagePedestrian(p.id, 40, ef.x, ef.z);
+          ef.onVehicleHitPedestrian?.(res.killed);
+          hitByExtra = true;
+          break;
+        }
+      }
+      if (hitByExtra) continue;
 
       if (p.panicTimer > 0) {
         p.panicTimer -= dt;
