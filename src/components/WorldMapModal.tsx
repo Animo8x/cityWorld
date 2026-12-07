@@ -8,12 +8,23 @@ interface WorldMapModalProps {
   hud: HudSnapshot;
   onClose: () => void;
   onSetWaypoint: (pt: { x: number; z: number } | null) => void;
+  onSelectSplitPlayer?: (slotIdx: number) => void;
 }
 
-export const WorldMapModal: React.FC<WorldMapModalProps> = ({ hud, onClose, onSetWaypoint }) => {
+export const WorldMapModal: React.FC<WorldMapModalProps> = ({
+  hud,
+  onClose,
+  onSetWaypoint,
+  onSelectSplitPlayer,
+}) => {
   const [zoom, setZoom] = useState(1);
   const t = getText(hud.language);
   const isRtl = hud.language === 'ar';
+  const splitActive = hud.localSplit.active && hud.localSplit.players.length > 0;
+  const activeSplitPlayer = splitActive
+    ? hud.localSplit.players[hud.localSplit.activeSlotIndex] ?? hud.localSplit.players[0]
+    : null;
+  const activeWaypoint = activeSplitPlayer ? activeSplitPlayer.customWaypoint : hud.customWaypoint;
 
   // World coordinate space covering Mainland + southern Palm Cove Island + eastern Auroria Rich Country:
   // x: [-680..1300] (span 1980), z: [-640..1340] (span 1980) -> SVG [0..800]
@@ -39,7 +50,12 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({ hud, onClose, onSe
           <div>
             <h2 className="text-lg font-extrabold tracking-wide text-white">{t.atlasTitle}</h2>
             <p className="text-xs text-slate-400">
-              {t.atlasSub} · {isRtl ? hud.district.nameAr : hud.district.name}
+              {t.atlasSub} ·{' '}
+              {activeSplitPlayer
+                ? `${activeSplitPlayer.tag} (${activeSplitPlayer.name}) · ${activeSplitPlayer.districtName}`
+                : isRtl
+                  ? hud.district.nameAr
+                  : hud.district.name}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -60,7 +76,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({ hud, onClose, onSe
             >
               <ZoomIn className="w-4 h-4" />
             </button>
-            {hud.customWaypoint && (
+            {activeWaypoint && (
               <button
                 onClick={() => onSetWaypoint(null)}
                 className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-purple-600 hover:bg-purple-500 text-xs font-bold text-white cursor-pointer"
@@ -77,6 +93,42 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({ hud, onClose, onSe
             </button>
           </div>
         </div>
+
+        {/* Split-Screen Player GPS Selector Strip */}
+        {splitActive && (
+          <div className="px-4 py-2 bg-slate-950 border-b border-slate-800 flex items-center gap-2 overflow-x-auto">
+            <span className="text-[11px] font-bold text-slate-400 shrink-0">
+              {isRtl ? 'وجهة اللاعب:' : 'Player GPS:'}
+            </span>
+            {hud.localSplit.players.map((sp) => {
+              const selected = sp.index === hud.localSplit.activeSlotIndex;
+              return (
+                <button
+                  key={sp.tag}
+                  onClick={() => onSelectSplitPlayer?.(sp.index)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-extrabold border shrink-0 cursor-pointer transition ${
+                    selected
+                      ? 'bg-slate-800 border-white text-white shadow'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <span
+                    className="px-1.5 py-0.2 rounded text-[10px] font-black text-slate-950"
+                    style={{ backgroundColor: sp.accentColor }}
+                  >
+                    {sp.tag}
+                  </span>
+                  <span>{sp.name}</span>
+                  {sp.inInterior && (
+                    <span className="text-[10px] text-emerald-300">
+                      ({isRtl ? 'بالداخل' : 'Inside'})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Quick GPS Destinations Strip */}
         <div className="px-4 py-2 bg-slate-900 border-b border-slate-800 flex items-center gap-2 overflow-x-auto">
@@ -405,13 +457,70 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({ hud, onClose, onSe
                   </g>
                 );
               })}
+
+              {/* Local Split-Screen Players (P1..P4) */}
+              {splitActive &&
+                hud.localSplit.players.map((sp) => {
+                  const pt = toSvg(sp.playerPos.x, sp.playerPos.z);
+                  const isActive = sp.index === hud.localSplit.activeSlotIndex;
+                  return (
+                    <g key={`split_map_${sp.tag}`}>
+                      {isActive && (
+                        <circle
+                          cx={pt.x}
+                          cy={pt.y}
+                          r={14}
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeWidth={2}
+                          strokeDasharray="4 2"
+                        />
+                      )}
+                      <g
+                        transform={`translate(${pt.x}, ${pt.y}) rotate(${(-sp.playerPos.heading * 180) / Math.PI + 180})`}
+                      >
+                        <polygon
+                          points="0,-11 7.5,8 0,4 -7.5,8"
+                          fill={sp.accentColor}
+                          stroke="#0f172a"
+                          strokeWidth="1.6"
+                        />
+                      </g>
+                      <text
+                        x={pt.x}
+                        y={pt.y - 14}
+                        textAnchor="middle"
+                        fill={sp.accentColor}
+                        stroke="#0f172a"
+                        strokeWidth={2.4}
+                        paintOrder="stroke"
+                        fontSize="11"
+                        fontWeight="900"
+                      >
+                        {sp.tag}
+                      </text>
+                    </g>
+                  );
+                })}
             </svg>
           </div>
         </div>
 
         {/* Legend */}
         <div className="flex flex-wrap items-center justify-center gap-4 px-4 py-2.5 bg-slate-950 border-t border-slate-800 text-xs text-slate-300">
-          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-white inline-block" /> {t.legend.player}</span>
+          {splitActive ? (
+            hud.localSplit.players.map((sp) => (
+              <span key={`leg_${sp.tag}`} className="flex items-center gap-1.5 font-bold">
+                <span
+                  className="w-2.5 h-2.5 rounded-full inline-block border border-white"
+                  style={{ backgroundColor: sp.accentColor }}
+                />
+                {sp.tag} ({sp.name})
+              </span>
+            ))
+          ) : (
+            <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-white inline-block" /> {t.legend.player}</span>
+          )}
           <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-sky-400 border border-white inline-block" /> {t.legend.dealer}</span>
           <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-orange-400 inline-block" /> {t.legend.house}</span>
           <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block" /> {t.legend.interior}</span>

@@ -375,12 +375,15 @@ export interface LocalPlayerHudSnapshot {
   isAirplane: boolean;
   isSwimming: boolean;
   isSprinting: boolean;
+  inInterior: boolean;
   firstPerson: boolean;
   headlightsOn: boolean;
   weaponId: WeaponId;
   weaponName: string;
   ammo: number;
   interactionPrompt: string | null;
+  interactionKind: 'vehicle' | 'interact' | null;
+  customWaypoint: { x: number; z: number } | null;
   dead: boolean;
   respawnInSec: number;
   districtName: string;
@@ -390,6 +393,7 @@ export interface LocalPlayerHudSnapshot {
 export interface LocalSplitHudState {
   active: boolean;
   playerCount: LocalSplitCount;
+  activeSlotIndex: number;
   playerNames: [string, string, string, string];
   players: LocalPlayerHudSnapshot[];
 }

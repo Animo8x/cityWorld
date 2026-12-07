@@ -3,12 +3,14 @@ import { ThirdPersonCameraController } from '../player/cameraController';
 import { FirstPersonViewmodel } from '../player/firstPersonRig';
 import { PlayerController } from '../player/playerController';
 import {
+  InteriorPortalDef,
   Language,
   LocalPlayerHudSnapshot,
   LocalSplitCount,
   LocalSplitHudState,
   LocalSplitPaneInput,
   PlayerSkinId,
+  VehicleClassId,
   WeaponId,
 } from '../types';
 import { WEAPON_CATALOG } from '../combat/weaponSystem';
@@ -125,10 +127,16 @@ export interface LocalSplitSlot {
   activeVehicle: WorldVehicle | null;
   passengerOfVehicle: WorldVehicle | null;
   passengerSeatIndex: number;
+  activeInterior: InteriorPortalDef | null;
 
   money: number;
   wantedStars: number;
   weaponId: WeaponId;
+  ownedWeapons: Set<WeaponId>;
+  ownedVehicles: Set<VehicleClassId>;
+  ownedSkins: Set<PlayerSkinId>;
+  ownedHouses: Set<string>;
+  customWaypoint: { x: number; z: number } | null;
   ammoByWeapon: Record<WeaponId, number>;
   fireCooldown: number;
   firingActive: boolean;
@@ -137,6 +145,7 @@ export interface LocalSplitSlot {
   jumpJustPressed: boolean;
   manualOrbitTimer: number;
   interactionPrompt: string | null;
+  interactionKind: 'vehicle' | 'interact' | null;
 
   dead: boolean;
   respawnTimer: number;
@@ -191,6 +200,11 @@ export class LocalSplitScreenManager {
       const spawn = SPLIT_SPAWN_OFFSETS[i];
       const spawnY = groundHeightAt(spawn.x, spawn.z);
       player.inInterior = false;
+      player.interiorCenterX = 0;
+      player.interiorCenterZ = 0;
+      player.interiorFloorY = 0;
+      player.interiorHalfW = 11;
+      player.interiorHalfD = 11;
       player.isSwimming = false;
       player.x = spawn.x;
       player.y = spawnY;
@@ -231,9 +245,15 @@ export class LocalSplitScreenManager {
         activeVehicle: null,
         passengerOfVehicle: null,
         passengerSeatIndex: -1,
+        activeInterior: null,
         money: 1500,
         wantedStars: 0,
         weaponId: 'pistol',
+        ownedWeapons: new Set<WeaponId>(['fists', 'pistol', 'smg', 'shotgun', 'rifle', 'rpg']),
+        ownedVehicles: new Set<VehicleClassId>(),
+        ownedSkins: new Set<PlayerSkinId>(['classic', SPLIT_PLAYER_DEFAULT_SKINS[i]]),
+        ownedHouses: new Set<string>(),
+        customWaypoint: null,
         ammoByWeapon: {
           fists: 999,
           pistol: 120,
@@ -256,6 +276,7 @@ export class LocalSplitScreenManager {
         jumpJustPressed: false,
         manualOrbitTimer: 0,
         interactionPrompt: null,
+        interactionKind: null,
         dead: false,
         respawnTimer: 0,
       });
@@ -388,11 +409,12 @@ export class LocalSplitScreenManager {
     }
   }
 
-  public getHudState(language: Language, maxWantedStars: number): LocalSplitHudState {
+  public getHudState(language: Language, maxWantedStars: number, activeSlotIndex = 0): LocalSplitHudState {
     if (!this.active) {
       return {
         active: false,
         playerCount: 1,
+        activeSlotIndex: 0,
         playerNames: [...this.playerNames] as [string, string, string, string],
         players: [],
       };
@@ -403,7 +425,9 @@ export class LocalSplitScreenManager {
       const isPassenger = Boolean(s.passengerOfVehicle && !s.activeVehicle);
       const driverSlot = veh ? this.findDriverOfVehicle(veh) : null;
       const speedKmh = veh ? Math.round(Math.abs(veh.forwardSpeed) * 3.6) : 0;
-      const distInfo = getDistrictAt(s.player.x, s.player.z);
+      const mapX = s.player.inInterior && s.activeInterior ? s.activeInterior.exteriorPos.x : s.player.x;
+      const mapZ = s.player.inInterior && s.activeInterior ? s.activeInterior.exteriorPos.z : s.player.z;
+      const distInfo = getDistrictAt(mapX, mapZ);
       const wepSpec = WEAPON_CATALOG[s.weaponId];
 
       return {
@@ -439,19 +463,22 @@ export class LocalSplitScreenManager {
         isAirplane: Boolean(s.activeVehicle && (s.activeVehicle.classId === 'airplane' || s.activeVehicle.wingsDeployed)),
         isSwimming: s.player.isSwimming,
         isSprinting: s.player.isSprinting,
+        inInterior: s.player.inInterior,
         firstPerson: s.cameraCtrl.firstPerson,
         headlightsOn: Boolean(s.activeVehicle?.headlightsOn),
         weaponId: s.weaponId,
         weaponName: wepSpec.name,
         ammo: s.ammoByWeapon[s.weaponId],
         interactionPrompt: s.interactionPrompt,
+        interactionKind: s.interactionKind,
+        customWaypoint: s.customWaypoint,
         dead: s.dead,
         respawnInSec: Math.ceil(Math.max(0, s.respawnTimer)),
         districtName: language === 'ar' ? distInfo.nameAr : distInfo.name,
         playerPos: {
-          x: s.player.x,
+          x: mapX,
           y: s.player.y,
-          z: s.player.z,
+          z: mapZ,
           heading: s.player.heading,
         },
       };
@@ -460,6 +487,7 @@ export class LocalSplitScreenManager {
     return {
       active: true,
       playerCount: this.playerCount,
+      activeSlotIndex,
       playerNames: [...this.playerNames] as [string, string, string, string],
       players,
     };

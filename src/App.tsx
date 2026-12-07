@@ -268,11 +268,13 @@ export default function App() {
           fps={hud.fps}
           buttonScale={buttonScale}
           buttonOpacity={buttonOpacity}
+          banner={hud.missionBanner}
           onVirtualInput={(slotIdx, patch) => engineRef.current?.setSplitVirtualInput(slotIdx, patch)}
           onRotateCamera={(slotIdx, dx, dy) => engineRef.current?.rotateSplitCamera(slotIdx, dx, dy)}
           onZoomCamera={(slotIdx, deltaY) => engineRef.current?.zoomSplitCamera(slotIdx, deltaY)}
           onFiringChange={(slotIdx, active) => engineRef.current?.setSplitFiring(slotIdx, active)}
           onAction={(slotIdx, action) => engineRef.current?.triggerSplitAction(slotIdx, action)}
+          onOpenMap={(slotIdx) => engineRef.current?.openSplitMap(slotIdx)}
           onOpenPause={() => engineRef.current?.togglePause()}
         />
       )}
@@ -320,6 +322,7 @@ export default function App() {
           hud={hud}
           onClose={() => engineRef.current?.setPhase('playing')}
           onSetWaypoint={(pt) => engineRef.current?.setCustomWaypoint(pt)}
+          onSelectSplitPlayer={(slotIdx) => engineRef.current?.setActiveSplitSlotForMap(slotIdx)}
         />
       )}
 

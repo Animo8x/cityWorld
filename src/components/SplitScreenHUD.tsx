@@ -6,9 +6,11 @@ import {
   Car,
   ChevronUp,
   Crosshair,
+  DoorOpen,
   Eye,
   Hand,
   Lightbulb,
+  Map as MapIcon,
   Menu,
   Plane,
   Repeat,
@@ -17,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  HudSnapshot,
   Language,
   LocalPlayerHudSnapshot,
   LocalSplitCount,
@@ -28,6 +31,7 @@ import { getText } from '../i18n/translations';
 export type SplitActionName =
   | 'jump'
   | 'enter_exit'
+  | 'interact'
   | 'punch'
   | 'fire'
   | 'cycle_weapon'
@@ -43,11 +47,13 @@ interface SplitScreenHUDProps {
   fps: number;
   buttonScale: number;
   buttonOpacity: number;
+  banner?: HudSnapshot['missionBanner'];
   onVirtualInput: (slotIdx: number, patch: Partial<LocalSplitPaneInput>) => void;
   onRotateCamera: (slotIdx: number, dx: number, dy: number) => void;
   onZoomCamera: (slotIdx: number, deltaY: number) => void;
   onFiringChange: (slotIdx: number, active: boolean) => void;
   onAction: (slotIdx: number, action: SplitActionName) => void;
+  onOpenMap: (slotIdx: number) => void;
   onOpenPause: () => void;
 }
 
@@ -63,6 +69,7 @@ interface SplitPlayerPaneProps {
   onZoomCamera: (slotIdx: number, deltaY: number) => void;
   onFiringChange: (slotIdx: number, active: boolean) => void;
   onAction: (slotIdx: number, action: SplitActionName) => void;
+  onOpenMap: (slotIdx: number) => void;
 }
 
 const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
@@ -77,6 +84,7 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
   onZoomCamera,
   onFiringChange,
   onAction,
+  onOpenMap,
 }) => {
   const t = getText(language);
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -111,9 +119,9 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
   const userScale = Math.max(0.7, Math.min(1.4, buttonScale));
   const areaCap = playerCount >= 4 ? 0.88 : playerCount === 3 ? 0.94 : 1.0;
   const rawFit = Math.min(areaCap, box.w / 420, box.h / 260) * userScale;
-  const maxWidthFit = Math.max(0.42, (box.w - 16) / 304);
+  const maxWidthFit = Math.max(0.36, (box.w - 16) / 348);
   const maxHeightFit = Math.max(0.45, (box.h - 48) / 142);
-  const effScale = Math.max(0.42, Math.min(1.12, rawFit, maxWidthFit, maxHeightFit));
+  const effScale = Math.max(0.36, Math.min(1.12, rawFit, maxWidthFit, maxHeightFit));
 
   const sz = (px: number) => Math.max(16, Math.round(px * effScale));
   const fs = (px: number) => Math.max(8, Math.round(px * effScale));
@@ -134,7 +142,9 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
 
   const ctrlOpacity = Math.max(0.3, Math.min(1.0, buttonOpacity));
   const showDistrict = box.w >= 340;
-  const showStealOrEnter = Boolean(p.interactionPrompt);
+  const hasPrompt = Boolean(p.interactionPrompt);
+  const showVehiclePrompt = hasPrompt && p.interactionKind === 'vehicle';
+  const showInteractPrompt = hasPrompt && p.interactionKind === 'interact';
 
   const updateJoystick = (clientX: number, clientY: number) => {
     const el = joyRef.current;
@@ -257,9 +267,15 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
       </div>
 
       {/* CENTER CONTEXTUAL VEHICLE / INTERACT NOTICE */}
-      {showStealOrEnter && !p.dead && (
+      {hasPrompt && !p.dead && (
         <div className="absolute top-9 inset-x-2 z-10 pointer-events-none flex justify-center">
-          <div className="px-2 py-0.5 rounded bg-slate-950/80 border border-amber-400/50 text-[10px] font-bold text-amber-200 truncate max-w-[85%]">
+          <div
+            className={`px-2 py-0.5 rounded bg-slate-950/85 border text-[10px] font-bold truncate max-w-[85%] ${
+              showInteractPrompt
+                ? 'border-emerald-400/65 text-emerald-200'
+                : 'border-amber-400/50 text-amber-200'
+            }`}
+          >
             {p.interactionPrompt}
           </div>
         </div>
@@ -466,6 +482,18 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
                   <button
                     onPointerDown={(e) => {
                       e.stopPropagation();
+                      onOpenMap(p.index);
+                    }}
+                    style={{ width: smallBtn, height: smallBtn }}
+                    className="rounded-full bg-slate-950/85 active:bg-sky-500 active:text-slate-950 border border-sky-400/75 text-sky-300 flex items-center justify-center shadow cursor-pointer"
+                    aria-label={`${p.tag} Map`}
+                    title={t.map}
+                  >
+                    <MapIcon style={{ width: iconSz(12), height: iconSz(12) }} />
+                  </button>
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
                       onAction(p.index, 'toggle_camera');
                     }}
                     style={{ width: smallBtn, height: smallBtn }}
@@ -498,7 +526,7 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
                 </>
               ) : (
                 <>
-                  {showStealOrEnter && (
+                  {showVehiclePrompt && (
                     <button
                       onPointerDown={(e) => {
                         e.stopPropagation();
@@ -509,14 +537,32 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
                         paddingInline: Math.max(6, Math.round(8 * effScale)),
                         fontSize: fs(9),
                       }}
-                      className="rounded-full bg-amber-500 active:bg-amber-400 text-slate-950 font-black flex items-center gap-1 shadow whitespace-nowrap"
+                      className="rounded-full bg-amber-500 active:bg-amber-400 text-slate-950 font-black flex items-center gap-1 shadow whitespace-nowrap cursor-pointer"
                       aria-label={`${p.tag} Enter Vehicle`}
                     >
                       <Car style={{ width: iconSz(12), height: iconSz(12) }} />
                       <span>{t.drive}</span>
                     </button>
                   )}
-                  {!p.isSwimming && (
+                  {showInteractPrompt && (
+                    <button
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onAction(p.index, 'interact');
+                      }}
+                      style={{
+                        height: smallBtn,
+                        paddingInline: Math.max(6, Math.round(8 * effScale)),
+                        fontSize: fs(9),
+                      }}
+                      className="rounded-full bg-emerald-500 active:bg-emerald-400 text-slate-950 font-black flex items-center gap-1 shadow whitespace-nowrap cursor-pointer"
+                      aria-label={`${p.tag} Interact`}
+                    >
+                      <DoorOpen style={{ width: iconSz(12), height: iconSz(12) }} />
+                      <span>{t.interact}</span>
+                    </button>
+                  )}
+                  {!p.isSwimming && !p.inInterior && (
                     <button
                       onPointerDown={(e) => {
                         e.stopPropagation();
@@ -538,6 +584,18 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
                       <span className="truncate">{t.weaponNames[p.weaponId]}</span>
                     </button>
                   )}
+                  <button
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onOpenMap(p.index);
+                    }}
+                    style={{ width: smallBtn, height: smallBtn }}
+                    className="rounded-full bg-slate-950/85 active:bg-sky-500 active:text-slate-950 border border-sky-400/75 text-sky-300 flex items-center justify-center shadow cursor-pointer"
+                    aria-label={`${p.tag} Map`}
+                    title={t.map}
+                  >
+                    <MapIcon style={{ width: iconSz(12), height: iconSz(12) }} />
+                  </button>
                   <button
                     onPointerDown={(e) => {
                       e.stopPropagation();
@@ -653,7 +711,7 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
               )
             ) : (
               <div className="flex items-end" style={{ gap: gapPx }}>
-                {!p.isSwimming && (
+                {!p.isSwimming && !p.inInterior && (
                   <button
                     onPointerDown={(e) => {
                       e.stopPropagation();
@@ -667,7 +725,7 @@ const SplitPlayerPane: React.FC<SplitPlayerPaneProps> = ({
                     <Hand style={{ width: iconSz(13), height: iconSz(13) }} />
                   </button>
                 )}
-                {!p.isSwimming && p.weaponId !== 'fists' && (
+                {!p.isSwimming && !p.inInterior && p.weaponId !== 'fists' && (
                   <button
                     onPointerDown={(e) => {
                       e.stopPropagation();
@@ -714,11 +772,13 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
   fps,
   buttonScale,
   buttonOpacity,
+  banner,
   onVirtualInput,
   onRotateCamera,
   onZoomCamera,
   onFiringChange,
   onAction,
+  onOpenMap,
   onOpenPause,
 }) => {
   const count = localSplit.playerCount;
@@ -743,6 +803,7 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
             onZoomCamera={onZoomCamera}
             onFiringChange={onFiringChange}
             onAction={onAction}
+            onOpenMap={onOpenMap}
           />
           <SplitPlayerPane
             player={players[1]}
@@ -756,6 +817,7 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
             onZoomCamera={onZoomCamera}
             onFiringChange={onFiringChange}
             onAction={onAction}
+            onOpenMap={onOpenMap}
           />
         </div>
       )}
@@ -774,6 +836,7 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
             onZoomCamera={onZoomCamera}
             onFiringChange={onFiringChange}
             onAction={onAction}
+            onOpenMap={onOpenMap}
           />
           <SplitPlayerPane
             player={players[1]}
@@ -787,6 +850,7 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
             onZoomCamera={onZoomCamera}
             onFiringChange={onFiringChange}
             onAction={onAction}
+            onOpenMap={onOpenMap}
           />
           <SplitPlayerPane
             player={players[2]}
@@ -800,6 +864,7 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
             onZoomCamera={onZoomCamera}
             onFiringChange={onFiringChange}
             onAction={onAction}
+            onOpenMap={onOpenMap}
           />
         </div>
       )}
@@ -818,6 +883,7 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
             onZoomCamera={onZoomCamera}
             onFiringChange={onFiringChange}
             onAction={onAction}
+            onOpenMap={onOpenMap}
           />
           <SplitPlayerPane
             player={players[1]}
@@ -831,6 +897,7 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
             onZoomCamera={onZoomCamera}
             onFiringChange={onFiringChange}
             onAction={onAction}
+            onOpenMap={onOpenMap}
           />
           <SplitPlayerPane
             player={players[2]}
@@ -844,6 +911,7 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
             onZoomCamera={onZoomCamera}
             onFiringChange={onFiringChange}
             onAction={onAction}
+            onOpenMap={onOpenMap}
           />
           <SplitPlayerPane
             player={players[3]}
@@ -857,6 +925,7 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
             onZoomCamera={onZoomCamera}
             onFiringChange={onFiringChange}
             onAction={onAction}
+            onOpenMap={onOpenMap}
           />
         </div>
       )}
@@ -870,6 +939,19 @@ export const SplitScreenHUD: React.FC<SplitScreenHUDProps> = ({
         <Menu className="w-3.5 h-3.5 text-amber-400" />
         <span className="tabular-nums text-emerald-300">{fps} FPS</span>
       </button>
+
+      {/* Non-blocking Split Action Banner Toast */}
+      {banner && (
+        <div
+          dir={language === 'ar' ? 'rtl' : 'ltr'}
+          className="pointer-events-none absolute top-9 left-1/2 -translate-x-1/2 z-30 max-w-[90vw] px-3 py-1.5 rounded-lg bg-slate-950/92 border border-amber-400/70 shadow-xl text-center"
+        >
+          <div className="text-[11px] font-black text-amber-300">{banner.title}</div>
+          {banner.subtitle && (
+            <div className="text-[10px] font-semibold text-slate-200">{banner.subtitle}</div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

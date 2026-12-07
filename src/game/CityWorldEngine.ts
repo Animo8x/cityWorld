@@ -113,6 +113,7 @@ export class CityWorldEngine {
   public sound: SoundEngine;
   public multiplayer!: MultiplayerManager;
   private localSplit!: LocalSplitScreenManager;
+  private activeSplitSlotForModal = 0;
   private splitSingleBackup: SinglePlayerSaveData | null = null;
   private _splitExtraDrivers: ExtraDriverEntry[] = [];
   private _splitStreamFocus: Array<{ x: number; z: number }> = [];
@@ -1568,6 +1569,10 @@ export class CityWorldEngine {
       this.splitSingleBackup = this.buildSaveSnapshot();
     }
 
+    this.activeSplitSlotForModal = 0;
+    this.activeInterior = null;
+    this.interiors.setActiveInterior(null);
+    this.world.syncOwnedHouseSigns(new Set());
     this.held.clear();
     this.firingActive = false;
     this.localSplit.startSession(count);
@@ -1579,7 +1584,10 @@ export class CityWorldEngine {
   private teardownLocalSplitScreen(): void {
     if (!this.localSplit.active) return;
     this.localSplit.stopSession();
+    this.activeSplitSlotForModal = 0;
     this.activeVehicle = null;
+    this.activeInterior = null;
+    this.interiors.setActiveInterior(null);
     this.wanted.clearWanted();
     this.held.clear();
     this.firingActive = false;
@@ -1592,6 +1600,11 @@ export class CityWorldEngine {
       this.ownedHouses = new Set<string>(b.ownedHouses);
       this.missions.completedIds = new Set<string>(b.completedMissionIds);
       this.player.inInterior = false;
+      this.player.interiorCenterX = 0;
+      this.player.interiorCenterZ = 0;
+      this.player.interiorFloorY = 0;
+      this.player.interiorHalfW = 11;
+      this.player.interiorHalfD = 11;
       this.player.isSwimming = false;
       this.player.x = b.player.x;
       this.player.y = b.player.y;
@@ -1619,6 +1632,7 @@ export class CityWorldEngine {
       this.splitSingleBackup = null;
     }
 
+    this.world.syncOwnedHouseSigns(this.ownedHouses);
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
@@ -1668,9 +1682,45 @@ export class CityWorldEngine {
     }
   }
 
+  public openSplitMap(slotIdx = 0): void {
+    if (!this.localSplit.active) {
+      this.toggleMap();
+      return;
+    }
+    this.sound.init();
+    const clamped = Math.max(0, Math.min(this.localSplit.slots.length - 1, slotIdx));
+    this.activeSplitSlotForModal = clamped;
+    this.held.clear();
+    this.firingActive = false;
+    this.gpsLastTargetKey = '';
+    this.refreshGpsRoute(true);
+    this.phase = 'map';
+    this.pushHud();
+  }
+
+  public setActiveSplitSlotForMap(slotIdx: number): void {
+    if (!this.localSplit.active) return;
+    const clamped = Math.max(0, Math.min(this.localSplit.slots.length - 1, slotIdx));
+    this.activeSplitSlotForModal = clamped;
+    this.gpsLastTargetKey = '';
+    this.refreshGpsRoute(true);
+    this.pushHud();
+  }
+
   public triggerSplitAction(
     slotIdx: number,
-    action: 'jump' | 'enter_exit' | 'punch' | 'fire' | 'cycle_weapon' | 'toggle_camera' | 'lights' | 'horn' | 'wings' | 'robot'
+    action:
+      | 'jump'
+      | 'enter_exit'
+      | 'interact'
+      | 'punch'
+      | 'fire'
+      | 'cycle_weapon'
+      | 'toggle_camera'
+      | 'lights'
+      | 'horn'
+      | 'wings'
+      | 'robot'
   ): void {
     this.sound.init();
     const slot = this.localSplit.slots[slotIdx];
@@ -1686,6 +1736,8 @@ export class CityWorldEngine {
       this.pushHud();
     } else if (action === 'enter_exit') {
       this.handleSplitEnterExitVehicle(slot);
+    } else if (action === 'interact') {
+      this.handleSplitInteract(slot);
     } else if (action === 'punch') {
       this.handleSplitPunch(slot);
     } else if (action === 'fire') {
@@ -1795,6 +1847,18 @@ export class CityWorldEngine {
     this.phase = next;
     this.held.clear();
     this.firingActive = false;
+    if (this.localSplit.active) {
+      for (const s of this.localSplit.slots) {
+        s.firingActive = false;
+        s.jumpJustPressed = false;
+        s.input.moveX = 0;
+        s.input.moveY = 0;
+        s.input.throttle = 0;
+        s.input.steer = 0;
+        s.input.climb = 0;
+        s.input.handbrake = false;
+      }
+    }
     this.pushHud();
   }
 
@@ -2012,6 +2076,16 @@ export class CityWorldEngine {
   }
 
   public setCustomWaypoint(pt: { x: number; z: number } | null): void {
+    if (this.localSplit.active) {
+      const slot = this.localSplit.slots[this.activeSplitSlotForModal] ?? this.localSplit.slots[0];
+      if (slot) {
+        slot.customWaypoint = pt;
+      }
+      this.gpsLastTargetKey = '';
+      this.refreshGpsRoute(true);
+      this.pushHud();
+      return;
+    }
     this.customWaypoint = pt;
     this.isAutoFlightWaypoint = false;
     this.autoFlightTargetKind = null;
@@ -2074,10 +2148,34 @@ export class CityWorldEngine {
     return active.id === 'heatwave_escape' || active.steps.some((s) => s.type === 'evade_police');
   }
 
+  private syncSplitHouseSigns(): void {
+    const combined = new Set<string>();
+    for (const s of this.localSplit.slots) {
+      s.ownedHouses.forEach((id) => combined.add(id));
+    }
+    this.world.syncOwnedHouseSigns(combined);
+  }
+
   public executeInteriorAction(actionId: string): void {
-    if (!this.activeInterior) return;
-    const action = this.activeInterior.shopActions.find((a) => a.id === actionId);
+    const splitSlot = this.localSplit.active
+      ? (this.localSplit.slots[this.activeSplitSlotForModal] ?? null)
+      : null;
+    const currentInterior = splitSlot ? splitSlot.activeInterior : this.activeInterior;
+    if (!currentInterior) return;
+    const action = currentInterior.shopActions.find((a) => a.id === actionId);
     if (!action) return;
+
+    const targetPlayer = splitSlot ? splitSlot.player : this.player;
+    const targetOwnedSkins = splitSlot ? splitSlot.ownedSkins : this.ownedSkins;
+    const targetOwnedHouses = splitSlot ? splitSlot.ownedHouses : this.ownedHouses;
+    const targetOwnedVehicles = splitSlot ? splitSlot.ownedVehicles : this.ownedVehicles;
+    const targetOwnedWeapons = splitSlot ? splitSlot.ownedWeapons : this.weapons.ownedWeapons;
+    const targetAmmo = splitSlot ? splitSlot.ammoByWeapon : this.weapons.ammoByWeapon;
+    const getBalance = () => (splitSlot ? splitSlot.money : this.money);
+    const addBalance = (delta: number) => {
+      if (splitSlot) splitSlot.money += delta;
+      else this.money += delta;
+    };
 
     if (actionId === 'play_ps5') {
       this.startPs5Session();
@@ -2087,9 +2185,10 @@ export class CityWorldEngine {
     // Check if buying a skin already owned -> free equip without charging
     if (actionId.startsWith('buy_skin_')) {
       const skinId = actionId.replace('buy_skin_', '') as PlayerSkinId;
-      if (this.ownedSkins.has(skinId)) {
-        this.player.applySkin(skinId);
-        this.fpRig.syncSkin(skinId);
+      if (targetOwnedSkins.has(skinId)) {
+        targetPlayer.applySkin(skinId);
+        if (splitSlot) splitSlot.fpRig.syncSkin(skinId);
+        else this.fpRig.syncSkin(skinId);
         this.sound.playMissionCue('step');
         this.missionBanner = {
           title: this.language === 'ar' ? action.labelAr : action.label,
@@ -2103,9 +2202,9 @@ export class CityWorldEngine {
     }
 
     if (actionId === 'buy_house') {
-      if (this.ownedHouses.has(this.activeInterior.id)) {
+      if (targetOwnedHouses.has(currentInterior.id)) {
         this.missionBanner = {
-          title: this.language === 'ar' ? this.activeInterior.nameAr : this.activeInterior.name,
+          title: this.language === 'ar' ? currentInterior.nameAr : currentInterior.name,
           subtitle: this.language === 'ar' ? 'أنت تمتلك هذا المنزل بالفعل!' : 'You already own this home!',
           kind: 'info',
         };
@@ -2115,7 +2214,7 @@ export class CityWorldEngine {
       }
     }
 
-    if ((actionId === 'house_eat' || actionId === 'house_sleep') && !this.ownedHouses.has(this.activeInterior.id)) {
+    if ((actionId === 'house_eat' || actionId === 'house_sleep') && !targetOwnedHouses.has(currentInterior.id)) {
       this.missionBanner = {
         title: this.language === 'ar' ? 'يجب شراء المنزل أولاً' : 'Home Ownership Required',
         subtitle:
@@ -2129,7 +2228,7 @@ export class CityWorldEngine {
       return;
     }
 
-    if (actionId === 'house_sleep' && this.isSleepBlockedByPoliceMission()) {
+    if (actionId === 'house_sleep' && !this.localSplit.active && this.isSleepBlockedByPoliceMission()) {
       this.missionBanner = {
         title: this.language === 'ar' ? 'لا يمكنك النوم الآن!' : 'Cannot Sleep Now!',
         subtitle:
@@ -2143,7 +2242,7 @@ export class CityWorldEngine {
       return;
     }
 
-    if (this.money < action.cost) {
+    if (getBalance() < action.cost) {
       this.missionBanner = {
         title: this.language === 'ar' ? 'الرصيد غير كافٍ' : 'Insufficient Funds',
         subtitle: this.language === 'ar' ? `يتطلب $${action.cost}` : `Requires $${action.cost}`,
@@ -2154,57 +2253,118 @@ export class CityWorldEngine {
       return;
     }
 
-    this.money -= action.cost;
+    addBalance(-action.cost);
     if (actionId === 'buy_house') {
-      this.ownedHouses.add(this.activeInterior.id);
-      this.world.syncOwnedHouseSigns(this.ownedHouses);
+      targetOwnedHouses.add(currentInterior.id);
+      if (splitSlot) this.syncSplitHouseSigns();
+      else this.world.syncOwnedHouseSigns(this.ownedHouses);
     } else if (actionId === 'house_eat') {
-      this.player.health = Math.min(this.player.maxHealth, this.player.health + 60);
-      this.player.stamina = this.player.maxStamina;
+      targetPlayer.health = Math.min(targetPlayer.maxHealth, targetPlayer.health + 60);
+      targetPlayer.stamina = targetPlayer.maxStamina;
     } else if (actionId === 'house_sleep') {
-      this.player.health = this.player.maxHealth;
-      this.player.stamina = this.player.maxStamina;
-      this.wanted.clearWanted();
+      targetPlayer.health = targetPlayer.maxHealth;
+      targetPlayer.stamina = targetPlayer.maxStamina;
+      if (splitSlot) {
+        splitSlot.wantedStars = 0;
+        if (this.localSplit.slots.every((sl) => sl.wantedStars === 0)) {
+          this.wanted.clearWanted();
+        }
+      } else {
+        this.wanted.clearWanted();
+      }
       this.weatherTime.sleepAdvanceHours(7);
     } else if (actionId === 'repair_armor' || actionId === 'buy_armor') {
-      this.player.health = this.player.maxHealth;
-      this.player.armor = this.player.maxArmor;
+      targetPlayer.health = targetPlayer.maxHealth;
+      targetPlayer.armor = targetPlayer.maxArmor;
     } else if (actionId === 'buy_energy_drink') {
-      this.player.stamina = this.player.maxStamina;
+      targetPlayer.stamina = targetPlayer.maxStamina;
     } else if (actionId.startsWith('ps5_snack_') || actionId.startsWith('ps5_drink_')) {
-      this.player.health = Math.min(this.player.maxHealth, this.player.health + 20);
-      this.player.stamina = Math.min(this.player.maxStamina, this.player.stamina + 20);
+      targetPlayer.health = Math.min(targetPlayer.maxHealth, targetPlayer.health + 20);
+      targetPlayer.stamina = Math.min(targetPlayer.maxStamina, targetPlayer.stamina + 20);
     } else if (actionId === 'buy_hot_meal') {
-      this.player.health = Math.min(this.player.maxHealth, this.player.health + 45);
+      targetPlayer.health = Math.min(targetPlayer.maxHealth, targetPlayer.health + 45);
     } else if (actionId === 'buy_medkit') {
-      this.player.health = this.player.maxHealth;
+      targetPlayer.health = targetPlayer.maxHealth;
     } else if (actionId === 'buy_light_vest') {
-      this.player.armor = Math.min(this.player.maxArmor, this.player.armor + 60);
+      targetPlayer.armor = Math.min(targetPlayer.maxArmor, targetPlayer.armor + 60);
     } else if (actionId === 'buy_ammo_rpg' || actionId === 'buy_weapon_ammo_crate') {
-      this.weapons.addSupermarketAmmoPack();
+      if (splitSlot) {
+        targetAmmo.pistol = Math.max(targetAmmo.pistol, 120) + 45;
+        targetAmmo.smg = Math.max(targetAmmo.smg, 120) + 90;
+        targetAmmo.shotgun = Math.max(targetAmmo.shotgun, 24) + 18;
+        targetAmmo.rifle = Math.max(targetAmmo.rifle, 90) + 60;
+        targetAmmo.rpg += 6;
+      } else {
+        this.weapons.addSupermarketAmmoPack();
+      }
     } else if (actionId === 'buy_weapon_pistol') {
-      this.weapons.unlockOrRefillWeapon('pistol', 90);
+      if (splitSlot) {
+        targetOwnedWeapons.add('pistol');
+        targetAmmo.pistol += 90;
+        splitSlot.weaponId = 'pistol';
+      } else {
+        this.weapons.unlockOrRefillWeapon('pistol', 90);
+      }
     } else if (actionId === 'buy_weapon_smg') {
-      this.weapons.unlockOrRefillWeapon('smg', 180);
+      if (splitSlot) {
+        targetOwnedWeapons.add('smg');
+        targetAmmo.smg += 180;
+        splitSlot.weaponId = 'smg';
+      } else {
+        this.weapons.unlockOrRefillWeapon('smg', 180);
+      }
     } else if (actionId === 'buy_weapon_shotgun') {
-      this.weapons.unlockOrRefillWeapon('shotgun', 36);
+      if (splitSlot) {
+        targetOwnedWeapons.add('shotgun');
+        targetAmmo.shotgun += 36;
+        splitSlot.weaponId = 'shotgun';
+      } else {
+        this.weapons.unlockOrRefillWeapon('shotgun', 36);
+      }
     } else if (actionId === 'buy_weapon_rifle') {
-      this.weapons.unlockOrRefillWeapon('rifle', 150);
+      if (splitSlot) {
+        targetOwnedWeapons.add('rifle');
+        targetAmmo.rifle += 150;
+        splitSlot.weaponId = 'rifle';
+      } else {
+        this.weapons.unlockOrRefillWeapon('rifle', 150);
+      }
     } else if (actionId === 'buy_weapon_rpg') {
-      this.weapons.unlockOrRefillWeapon('rpg', 6);
+      if (splitSlot) {
+        targetOwnedWeapons.add('rpg');
+        targetAmmo.rpg += 6;
+        splitSlot.weaponId = 'rpg';
+      } else {
+        this.weapons.unlockOrRefillWeapon('rpg', 6);
+      }
     } else if (actionId.startsWith('buy_skin_')) {
       const skinId = actionId.replace('buy_skin_', '') as PlayerSkinId;
-      this.ownedSkins.add(skinId);
-      this.player.applySkin(skinId);
-      this.fpRig.syncSkin(skinId);
+      targetOwnedSkins.add(skinId);
+      targetPlayer.applySkin(skinId);
+      if (splitSlot) splitSlot.fpRig.syncSkin(skinId);
+      else this.fpRig.syncSkin(skinId);
     } else if (actionId === 'collect_dividend') {
-      this.money += 350;
+      addBalance(350);
     } else if (actionId === 'clear_wanted') {
-      this.wanted.clearWanted();
+      if (splitSlot) {
+        splitSlot.wantedStars = 0;
+        if (this.localSplit.slots.every((sl) => sl.wantedStars === 0)) {
+          this.wanted.clearWanted();
+        }
+      } else {
+        this.wanted.clearWanted();
+      }
     } else if (actionId === 'rest_heal') {
-      this.player.health = this.player.maxHealth;
-      this.player.stamina = this.player.maxStamina;
-      this.wanted.clearWanted();
+      targetPlayer.health = targetPlayer.maxHealth;
+      targetPlayer.stamina = targetPlayer.maxStamina;
+      if (splitSlot) {
+        splitSlot.wantedStars = 0;
+        if (this.localSplit.slots.every((sl) => sl.wantedStars === 0)) {
+          this.wanted.clearWanted();
+        }
+      } else {
+        this.wanted.clearWanted();
+      }
     } else if (actionId.startsWith('spawn_') || actionId.startsWith('buy_car_')) {
       const clsMap: Record<string, VehicleClassId> = {
         spawn_supercar: 'supercar',
@@ -2248,10 +2408,14 @@ export class CityWorldEngine {
         buy_car_mech_omega: 'mech_omega',
       };
       const cls = clsMap[actionId] ?? 'sports';
-      this.ownedVehicles.add(cls);
-      const ext = this.activeInterior.exteriorPos;
-      const spawnZOffset = this.activeInterior.kind === 'garage' || this.activeInterior.kind === 'supermarket' ? 6 : -6;
-      this.exitInterior();
+      targetOwnedVehicles.add(cls);
+      const ext = currentInterior.exteriorPos;
+      const spawnZOffset = currentInterior.kind === 'garage' || currentInterior.kind === 'supermarket' ? 6 : -6;
+      if (splitSlot) {
+        this.exitSplitInterior(splitSlot);
+      } else {
+        this.exitInterior();
+      }
       const safe = findSafeVehicleSpawnNearPlayer(
         ext.x,
         ext.y,
@@ -2291,19 +2455,26 @@ export class CityWorldEngine {
                     : 'Purchased ($1)! +20 Health & +20 Stamina.'
                   : actionId.startsWith('buy_car_') || actionId.startsWith('spawn_')
                     ? this.language === 'ar'
-                      ? 'تم الشراء وإضافتها إلى هاتفك!'
-                      : 'Purchased & added to your Phone!'
+                      ? 'تم الشراء بنجاح! السيارة جاهزة أمام الباب.'
+                      : 'Purchased! Your new vehicle is parked outside.'
                     : this.language === 'ar'
                       ? 'تمت العملية بنجاح!'
                       : 'Transaction complete!',
       kind: 'success',
     };
     this.bannerTimer = 3.4;
-    this.saveSinglePlayerProgress(false);
+    if (!splitSlot) {
+      this.saveSinglePlayerProgress(false);
+    }
     this.pushHud();
   }
 
   public exitInterior(): void {
+    if (this.localSplit.active) {
+      const slot = this.localSplit.slots[this.activeSplitSlotForModal];
+      if (slot) this.exitSplitInterior(slot);
+      return;
+    }
     if (!this.activeInterior) return;
     const ext = this.activeInterior.exteriorPos;
     const kind = this.activeInterior.kind;
@@ -2327,8 +2498,12 @@ export class CityWorldEngine {
   }
 
   public startPs5Session(): boolean {
+    const splitSlot = this.localSplit.active
+      ? (this.localSplit.slots[this.activeSplitSlotForModal] ?? null)
+      : null;
     const entryCost = 5;
-    if (this.money < entryCost) {
+    const balance = splitSlot ? splitSlot.money : this.money;
+    if (balance < entryCost) {
       this.missionBanner = {
         title: this.language === 'ar' ? 'الرصيد غير كافٍ' : 'Insufficient Funds',
         subtitle:
@@ -2342,18 +2517,28 @@ export class CityWorldEngine {
       return false;
     }
 
-    this.money -= entryCost;
+    if (splitSlot) splitSlot.money -= entryCost;
+    else this.money -= entryCost;
     this.held.clear();
     this.firingActive = false;
     this.phase = 'ps5_console';
     this.sound.playMissionCue('step');
-    this.saveSinglePlayerProgress(false);
+    if (!splitSlot) {
+      this.saveSinglePlayerProgress(false);
+    }
     this.pushHud();
     return true;
   }
 
   public awardPs5Money(amount: number): void {
     if (!Number.isFinite(amount) || amount <= 0) return;
+    if (this.localSplit.active) {
+      const slot = this.localSplit.slots[this.activeSplitSlotForModal];
+      if (slot) slot.money += Math.round(amount);
+      this.sound.playMissionCue('step');
+      this.pushHud();
+      return;
+    }
     this.money += Math.round(amount);
     this.sound.playMissionCue('step');
     this.saveSinglePlayerProgress(false);
@@ -3377,16 +3562,185 @@ export class CityWorldEngine {
     }
   }
 
-  private getSplitSlotPrompt(slot: LocalSplitSlot): string | null {
+  private getSplitSlotInteractionContext(slot: LocalSplitSlot): {
+    prompt: string | null;
+    kind: 'vehicle' | 'interact' | null;
+    nearPortal: InteriorPortalDef | null;
+    nearInteriorExit: boolean;
+    nearHouseFood: boolean;
+    nearHouseBed: boolean;
+    nearPs5Station: number | null;
+    nearVendingMachine: boolean;
+    nearShopDesk: boolean;
+  } {
+    const empty = {
+      prompt: null,
+      kind: null,
+      nearPortal: null,
+      nearInteriorExit: false,
+      nearHouseFood: false,
+      nearHouseBed: false,
+      nearPs5Station: null,
+      nearVendingMachine: false,
+      nearShopDesk: false,
+    } as const;
+
     if (slot.activeVehicle) {
-      return this.language === 'ar' ? 'خروج [F]' : 'Exit Vehicle';
+      return {
+        ...empty,
+        prompt: this.language === 'ar' ? 'نزول من المركبة [F]' : 'Exit Vehicle [F]',
+        kind: 'vehicle',
+      };
     }
     if (slot.passengerOfVehicle) {
       const driver = this.localSplit.findDriverOfVehicle(slot.passengerOfVehicle);
-      return this.language === 'ar'
-        ? `راكب مع ${driver ? driver.tag : ''} · خروج`
-        : `Passenger (${driver ? driver.tag : ''}) · Exit`;
+      return {
+        ...empty,
+        prompt:
+          this.language === 'ar'
+            ? `راكب مع ${driver ? driver.tag : ''} · نزول`
+            : `Passenger (${driver ? driver.tag : ''}) · Exit`,
+        kind: 'vehicle',
+      };
     }
+
+    if (slot.player.inInterior && slot.activeInterior) {
+      const interior = slot.activeInterior;
+      const cx = interior.interiorCenter.x;
+      const cz = interior.interiorCenter.z;
+      const shopName = this.language === 'ar' ? interior.nameAr : interior.name;
+
+      if (interior.kind === 'ps5_lounge') {
+        for (let i = 0; i < PS5_STATION_OFFSETS.length; i++) {
+          const st = PS5_STATION_OFFSETS[i];
+          const ringX = cx + st.x + Math.sin(st.rotY) * 1.65;
+          const ringZ = cz + st.z + Math.cos(st.rotY) * 1.65;
+          if (Math.hypot(slot.player.x - ringX, slot.player.z - ringZ) < 2.35) {
+            return {
+              ...empty,
+              prompt:
+                this.language === 'ar'
+                  ? `اللعب على جهاز PS5 #${i + 1} ($5)`
+                  : `Play PS5 Station #${i + 1} ($5)`,
+              kind: 'interact',
+              nearPs5Station: i + 1,
+            };
+          }
+        }
+        for (let i = 0; i < PS5_VENDING_OFFSETS.length; i++) {
+          const vm = PS5_VENDING_OFFSETS[i];
+          const ringX = cx + vm.x + Math.sin(vm.rotY) * 1.65;
+          const ringZ = cz + vm.z + Math.cos(vm.rotY) * 1.65;
+          if (Math.hypot(slot.player.x - ringX, slot.player.z - ringZ) < 2.35) {
+            return {
+              ...empty,
+              prompt:
+                this.language === 'ar'
+                  ? 'آلة البسكويت والعصير ($1 · +20 صحة وطاقة)'
+                  : 'Snack & Juice Vending Machine ($1 · +20 HP & Stamina)',
+              kind: 'interact',
+              nearVendingMachine: true,
+            };
+          }
+        }
+        if (Math.abs(slot.player.x - cx) < 3.4 && Math.abs(slot.player.z - (cz - 10.2)) < 2.8) {
+          return {
+            ...empty,
+            prompt: this.language === 'ar' ? `قائمة ${shopName}` : `${shopName} Menu`,
+            kind: 'interact',
+            nearShopDesk: true,
+          };
+        }
+        if (slot.player.z > cz + 8.5) {
+          return {
+            ...empty,
+            prompt: this.language === 'ar' ? 'الخروج إلى المدينة' : 'Exit to CityWorld',
+            kind: 'interact',
+            nearInteriorExit: true,
+          };
+        }
+        return empty;
+      }
+
+      if (interior.kind === 'house') {
+        const tier = interior.houseSizeTier ?? 1;
+        const halfW = tier === 1 ? 9 : tier === 2 ? 11 : tier === 3 ? 14 : 17;
+        const halfD = tier === 1 ? 9 : tier === 2 ? 11 : tier === 3 ? 13 : 15;
+        const foodX = cx - halfW * 0.48;
+        const bedX = cx + halfW * 0.48;
+        const owned = slot.ownedHouses.has(interior.id);
+
+        if (Math.hypot(slot.player.x - foodX, slot.player.z - (cz - 1.5)) < 3.0) {
+          return {
+            ...empty,
+            prompt: owned
+              ? this.language === 'ar'
+                ? 'تناول الطعام في البيت (+60 صحة)'
+                : 'Eat Home Food (+60 HP)'
+              : this.language === 'ar'
+                ? `شراء البيت أولاً ($${interior.housePrice ?? 5500})`
+                : `Buy House First ($${interior.housePrice ?? 5500})`,
+            kind: 'interact',
+            nearHouseFood: owned,
+            nearShopDesk: !owned,
+          };
+        }
+        if (Math.hypot(slot.player.x - bedX, slot.player.z - (cz - 1.5)) < 3.2) {
+          return {
+            ...empty,
+            prompt: owned
+              ? this.language === 'ar'
+                ? 'النوم على السرير (+7 ساعات وشفاء كامل)'
+                : 'Sleep in Bed (+7h & Full Heal)'
+              : this.language === 'ar'
+                ? `شراء البيت أولاً ($${interior.housePrice ?? 5500})`
+                : `Buy House First ($${interior.housePrice ?? 5500})`,
+            kind: 'interact',
+            nearHouseBed: owned,
+            nearShopDesk: !owned,
+          };
+        }
+        const deskZ = cz - halfD + 3.2;
+        if (Math.abs(slot.player.x - cx) < 3.6 && Math.abs(slot.player.z - deskZ) < 3.4) {
+          return {
+            ...empty,
+            prompt: this.language === 'ar' ? `قائمة ${shopName}` : `${shopName} Menu`,
+            kind: 'interact',
+            nearShopDesk: true,
+          };
+        }
+        if (slot.player.z > cz + halfD - 2.6) {
+          return {
+            ...empty,
+            prompt: this.language === 'ar' ? 'الخروج إلى المدينة' : 'Exit to CityWorld',
+            kind: 'interact',
+            nearInteriorExit: true,
+          };
+        }
+        return empty;
+      }
+
+      const dzDesk = Math.abs(slot.player.z - (cz - 3));
+      const dxDesk = Math.abs(slot.player.x - cx);
+      if (dxDesk < 4 && dzDesk < 4) {
+        return {
+          ...empty,
+          prompt: this.language === 'ar' ? `فتح قائمة ${shopName}` : `Open ${shopName}`,
+          kind: 'interact',
+          nearShopDesk: true,
+        };
+      }
+      if (slot.player.z > cz + 8.5) {
+        return {
+          ...empty,
+          prompt: this.language === 'ar' ? 'الخروج إلى المدينة' : 'Exit to CityWorld',
+          kind: 'interact',
+          nearInteriorExit: true,
+        };
+      }
+      return empty;
+    }
+
     const nearVeh = this.vehicleMgr.findNearestVehicle(slot.player.x, slot.player.z, 4.6);
     if (nearVeh) {
       const vName = this.language === 'ar' ? nearVeh.rig.spec.nameAr : nearVeh.rig.spec.name;
@@ -3394,25 +3748,208 @@ export class CityWorldEngine {
       if (existingDriver) {
         const seatIdx = this.localSplit.findOpenPassengerSeat(nearVeh);
         if (seatIdx !== -1) {
-          return this.language === 'ar'
-            ? `ركوب كراكب (${existingDriver.tag})`
-            : `Ride Passenger (${existingDriver.tag})`;
+          return {
+            ...empty,
+            prompt:
+              this.language === 'ar'
+                ? `ركوب كراكب (${existingDriver.tag})`
+                : `Ride Passenger (${existingDriver.tag})`,
+            kind: 'vehicle',
+          };
         }
-        return this.language === 'ar' ? 'السيارة ممتلئة' : 'Vehicle Full';
+        return {
+          ...empty,
+          prompt: this.language === 'ar' ? 'السيارة ممتلئة' : 'Vehicle Full',
+          kind: 'vehicle',
+        };
       }
-      return this.language === 'ar' ? `ركوب ${vName}` : `Drive ${vName}`;
+      return {
+        ...empty,
+        prompt: this.language === 'ar' ? `ركوب ${vName}` : `Drive ${vName}`,
+        kind: 'vehicle',
+      };
     }
+
     const nearPolice = this.wanted.findNearestPoliceCruiser(slot.player.x, slot.player.z, 5.2);
     if (nearPolice) {
-      return this.language === 'ar' ? 'سرقة سيارة الشرطة' : 'Hijack Police Cruiser';
+      return {
+        ...empty,
+        prompt: this.language === 'ar' ? 'سرقة سيارة الشرطة' : 'Hijack Police Cruiser',
+        kind: 'vehicle',
+      };
     }
+
     const nearTraffic = this.traffic.findNearestAgent(slot.player.x, slot.player.z, 5.2);
     if (nearTraffic) {
       const spec = VEHICLE_CATALOG[nearTraffic.classId];
       const carName = this.language === 'ar' ? spec.nameAr : spec.name;
-      return this.language === 'ar' ? `سرقة ${carName}` : `Steal ${carName}`;
+      return {
+        ...empty,
+        prompt: this.language === 'ar' ? `سرقة ${carName}` : `Steal ${carName}`,
+        kind: 'vehicle',
+      };
     }
-    return null;
+
+    for (const portal of INTERIOR_PORTALS) {
+      const dx = portal.exteriorPos.x - slot.player.x;
+      const dz = portal.exteriorPos.z - slot.player.z;
+      if (dx * dx + dz * dz < 14) {
+        const pName = this.language === 'ar' ? portal.nameAr : portal.name;
+        const isLockedHouse = portal.kind === 'house' && !slot.ownedHouses.has(portal.id);
+        const hPrice = portal.housePrice ?? 5500;
+        return {
+          ...empty,
+          prompt: isLockedHouse
+            ? this.language === 'ar'
+              ? `شراء ${pName} للدخول ($${hPrice.toLocaleString()})`
+              : `Buy ${pName} to Enter ($${hPrice.toLocaleString()})`
+            : this.language === 'ar'
+              ? `دخول ${pName}`
+              : `Enter ${pName}`,
+          kind: 'interact',
+          nearPortal: portal,
+        };
+      }
+    }
+
+    return empty;
+  }
+
+  private enterSplitInterior(slot: LocalSplitSlot, portal: InteriorPortalDef): void {
+    slot.activeInterior = portal;
+    slot.player.inInterior = true;
+    slot.player.interiorCenterX = portal.interiorCenter.x;
+    slot.player.interiorCenterZ = portal.interiorCenter.z;
+    slot.player.interiorFloorY = portal.interiorCenter.y;
+    const isHouse = portal.kind === 'house';
+    const isPs5Lounge = portal.kind === 'ps5_lounge';
+    const tier = portal.houseSizeTier ?? 1;
+    slot.player.interiorHalfW = isHouse
+      ? tier === 1
+        ? 8
+        : tier === 2
+          ? 10
+          : tier === 3
+            ? 13
+            : 16
+      : isPs5Lounge
+        ? 12
+        : 11;
+    slot.player.interiorHalfD = isHouse ? (tier === 1 ? 8 : tier === 2 ? 10 : tier === 3 ? 12 : 14) : 11;
+    slot.player.x = portal.interiorCenter.x;
+    slot.player.y = portal.interiorCenter.y;
+    slot.player.z = portal.interiorCenter.z + (slot.player.interiorHalfD - 3);
+    slot.player.vx = 0;
+    slot.player.vy = 0;
+    slot.player.vz = 0;
+    slot.player.heading = Math.PI;
+    slot.player.root.position.set(slot.player.x, slot.player.y, slot.player.z);
+    slot.player.root.rotation.y = slot.player.heading;
+    slot.cameraCtrl.snapTo(
+      slot.player.x,
+      slot.player.y,
+      slot.player.z,
+      slot.player.heading,
+      true,
+      {
+        centerX: slot.player.interiorCenterX,
+        centerZ: slot.player.interiorCenterZ,
+        halfW: slot.player.interiorHalfW + 0.25,
+        halfD: slot.player.interiorHalfD + 0.25,
+      }
+    );
+    this.sound.playDoorLatch();
+    this.pushHud();
+  }
+
+  private exitSplitInterior(slot: LocalSplitSlot): void {
+    if (!slot.activeInterior) return;
+    const ext = slot.activeInterior.exteriorPos;
+    const kind = slot.activeInterior.kind;
+    const exitOffsetZ = kind === 'gunshop' || kind === 'skins' || kind === 'dealership' ? -3.2 : 3.2;
+    slot.player.inInterior = false;
+    slot.player.interiorCenterX = 0;
+    slot.player.interiorCenterZ = 0;
+    slot.player.interiorFloorY = 0;
+    slot.player.interiorHalfW = 11;
+    slot.player.interiorHalfD = 11;
+    slot.player.x = ext.x;
+    slot.player.y = ext.y;
+    slot.player.z = ext.z + exitOffsetZ;
+    slot.player.vx = 0;
+    slot.player.vy = 0;
+    slot.player.vz = 0;
+    slot.player.root.position.set(slot.player.x, slot.player.y, slot.player.z);
+    slot.cameraCtrl.snapTo(slot.player.x, slot.player.y, slot.player.z, slot.player.heading, false);
+    slot.activeInterior = null;
+    if (this.activeSplitSlotForModal === slot.index && this.phase === 'interior_shop') {
+      this.phase = 'playing';
+    }
+    this.sound.playDoorLatch();
+    this.pushHud();
+  }
+
+  private handleSplitInteract(slot: LocalSplitSlot): void {
+    if (slot.dead || slot.activeVehicle || slot.passengerOfVehicle) return;
+    const ctx = this.getSplitSlotInteractionContext(slot);
+    if (ctx.nearPortal) {
+      if (ctx.nearPortal.kind === 'house' && !slot.ownedHouses.has(ctx.nearPortal.id)) {
+        const hPrice = ctx.nearPortal.housePrice ?? 5500;
+        const hName = this.language === 'ar' ? ctx.nearPortal.nameAr : ctx.nearPortal.name;
+        if (slot.money >= hPrice) {
+          slot.money -= hPrice;
+          slot.ownedHouses.add(ctx.nearPortal.id);
+          this.syncSplitHouseSigns();
+          this.sound.playMissionCue('step');
+          this.missionBanner = {
+            title: `${slot.tag}: ${this.language === 'ar' ? `تم شراء ${hName}!` : `Purchased ${hName}!`}`,
+            subtitle:
+              this.language === 'ar'
+                ? 'أصبح البيت ملكك الآن. اضغط تفاعل مرة أخرى للدخول.'
+                : 'You now own this home! Tap Interact again to enter.',
+            kind: 'success',
+          };
+          this.bannerTimer = 3.5;
+          this.pushHud();
+        } else {
+          this.sound.playDoorLatch();
+          this.missionBanner = {
+            title: `${slot.tag}: ${this.language === 'ar' ? 'المنزل مقفل!' : 'House Locked!'}`,
+            subtitle:
+              this.language === 'ar'
+                ? `يتطلب $${hPrice.toLocaleString()} لشراء ${hName}.`
+                : `Requires $${hPrice.toLocaleString()} to buy ${hName}.`,
+            kind: 'fail',
+          };
+          this.bannerTimer = 3.2;
+          this.pushHud();
+        }
+        return;
+      }
+      this.enterSplitInterior(slot, ctx.nearPortal);
+      return;
+    }
+
+    if (slot.player.inInterior && slot.activeInterior) {
+      this.activeSplitSlotForModal = slot.index;
+      if (ctx.nearPs5Station !== null) {
+        this.startPs5Session();
+      } else if (ctx.nearVendingMachine || ctx.nearShopDesk) {
+        this.held.clear();
+        this.phase = 'interior_shop';
+        this.pushHud();
+      } else if (ctx.nearHouseFood) {
+        this.executeInteriorAction('house_eat');
+      } else if (ctx.nearHouseBed) {
+        this.executeInteriorAction('house_sleep');
+      } else if (ctx.nearInteriorExit) {
+        this.exitSplitInterior(slot);
+      } else {
+        this.held.clear();
+        this.phase = 'interior_shop';
+        this.pushHud();
+      }
+    }
   }
 
   private handleSplitEnterExitVehicle(slot: LocalSplitSlot): void {
@@ -3526,7 +4063,7 @@ export class CityWorldEngine {
   }
 
   private handleSplitPunch(slot: LocalSplitSlot): void {
-    if (slot.activeVehicle || slot.passengerOfVehicle || slot.player.isSwimming || slot.dead) return;
+    if (slot.activeVehicle || slot.passengerOfVehicle || slot.player.inInterior || slot.player.isSwimming || slot.dead) return;
     const nearPed = this.pedestrians.findNearestPedestrian(slot.player.x, slot.player.z, 2.8);
     let aimHeading = slot.player.heading;
     if (nearPed) {
@@ -3577,7 +4114,7 @@ export class CityWorldEngine {
   }
 
   private handleSplitFire(slot: LocalSplitSlot): void {
-    if (slot.dead || slot.fireCooldown > 0 || slot.passengerOfVehicle) return;
+    if (slot.dead || slot.fireCooldown > 0 || slot.passengerOfVehicle || slot.player.inInterior) return;
 
     // Robot mech infinite RPG fire
     if (slot.activeVehicle) {
@@ -3840,6 +4377,13 @@ export class CityWorldEngine {
     slot.respawnTimer = 4.0;
     slot.firingActive = false;
     slot.player.root.visible = false;
+    slot.activeInterior = null;
+    slot.player.inInterior = false;
+    slot.player.interiorCenterX = 0;
+    slot.player.interiorCenterZ = 0;
+    slot.player.interiorFloorY = 0;
+    slot.player.interiorHalfW = 11;
+    slot.player.interiorHalfD = 11;
     if (slot.activeVehicle) {
       const v = slot.activeVehicle;
       slot.activeVehicle = null;
@@ -3858,7 +4402,14 @@ export class CityWorldEngine {
   private respawnSplitSlot(slot: LocalSplitSlot): void {
     slot.dead = false;
     slot.respawnTimer = 0;
+    slot.activeInterior = null;
     slot.player.respawnAtHospital();
+    slot.player.inInterior = false;
+    slot.player.interiorCenterX = 0;
+    slot.player.interiorCenterZ = 0;
+    slot.player.interiorFloorY = 0;
+    slot.player.interiorHalfW = 11;
+    slot.player.interiorHalfD = 11;
     slot.player.x += (slot.index - 1) * 1.6;
     slot.player.y = groundHeightAt(slot.player.x, slot.player.z);
     slot.player.root.position.set(slot.player.x, slot.player.y, slot.player.z);
@@ -3871,6 +4422,10 @@ export class CityWorldEngine {
 
   private processSplitEdgeInputs(): void {
     if (this.justPressed.has('Escape')) this.togglePause();
+    if (this.justPressed.has('KeyM') && (this.phase === 'playing' || this.phase === 'map')) {
+      if (this.phase === 'playing') this.openSplitMap(0);
+      else this.setPhase('playing');
+    }
     if (this.justPressed.has('KeyN')) this.toggleMute();
     if (this.phase !== 'playing') {
       this.justPressed.clear();
@@ -3882,8 +4437,9 @@ export class CityWorldEngine {
     // Keyboard P1 (WASD side)
     if (this.justPressed.has('KeyC')) this.triggerSplitAction(0, 'toggle_camera');
     if (this.justPressed.has('KeyF')) this.triggerSplitAction(0, 'enter_exit');
+    if (this.justPressed.has('KeyE')) this.triggerSplitAction(0, 'interact');
     if (this.justPressed.has('KeyV')) this.triggerSplitAction(0, 'punch');
-    if (this.justPressed.has('KeyG') || this.justPressed.has('KeyE')) this.triggerSplitAction(0, 'fire');
+    if (this.justPressed.has('KeyG')) this.triggerSplitAction(0, 'fire');
     if (this.justPressed.has('Tab')) this.triggerSplitAction(0, 'cycle_weapon');
     if (this.justPressed.has('KeyL')) this.triggerSplitAction(0, 'lights');
     if (this.justPressed.has('KeyH')) this.triggerSplitAction(0, 'horn');
@@ -3899,6 +4455,7 @@ export class CityWorldEngine {
     if (this.localSplit.slots.length >= 2) {
       if (this.justPressed.has('Backslash')) this.triggerSplitAction(1, 'toggle_camera');
       if (this.justPressed.has('Enter') || this.justPressed.has('Period')) this.triggerSplitAction(1, 'enter_exit');
+      if (this.justPressed.has('Quote') || this.justPressed.has('KeyO')) this.triggerSplitAction(1, 'interact');
       if (this.justPressed.has('Semicolon')) this.triggerSplitAction(1, 'punch');
       if (this.justPressed.has('BracketRight')) this.triggerSplitAction(1, 'fire');
       if (this.justPressed.has('BracketLeft')) this.triggerSplitAction(1, 'cycle_weapon');
@@ -3910,8 +4467,10 @@ export class CityWorldEngine {
     const slots = this.localSplit.slots;
     if (slots.length === 0) return;
 
-    this.bannerTimer = 0;
-    this.missionBanner = null;
+    if (this.bannerTimer > 0) {
+      this.bannerTimer -= dt;
+      if (this.bannerTimer <= 0) this.missionBanner = null;
+    }
 
     // 1. Update timers, continuous fire, and player movement/driving per slot
     this._splitExtraDrivers.length = 0;
@@ -4168,13 +4727,21 @@ export class CityWorldEngine {
         inAnyVeh,
         sRatio,
         s.manualOrbitTimer <= 0 && !s.passengerOfVehicle,
-        false,
-        fpVehType
+        s.player.inInterior,
+        fpVehType,
+        s.player.inInterior
+          ? {
+              centerX: s.player.interiorCenterX,
+              centerZ: s.player.interiorCenterZ,
+              halfW: s.player.interiorHalfW + 0.25,
+              halfD: s.player.interiorHalfD + 0.25,
+            }
+          : undefined
       );
       s.fpRig.update(dt, {
         active: s.cameraCtrl.firstPerson,
         mode: fpVehType === 'none' || fpVehType === 'robot' ? 'on_foot' : fpVehType,
-        weaponId: fpVehType === 'robot' ? 'rpg' : s.weaponId,
+        weaponId: fpVehType === 'robot' ? 'rpg' : s.player.inInterior ? 'fists' : s.weaponId,
         steerAngle: s.activeVehicle?.steerAngle ?? 0,
         speed: s.activeVehicle ? s.activeVehicle.forwardSpeed : Math.hypot(s.player.vx, s.player.vz),
         isMoving:
@@ -4185,53 +4752,77 @@ export class CityWorldEngine {
         isSwimming: s.player.isSwimming,
       });
 
-      s.interactionPrompt = this.getSplitSlotPrompt(s);
+      const promptInfo = this.getSplitSlotInteractionContext(s);
+      s.interactionPrompt = promptInfo.prompt;
+      s.interactionKind = promptInfo.kind;
+
+      // Clear custom waypoint when this player reaches it outdoors
+      if (s.customWaypoint && !s.player.inInterior) {
+        const wdx = s.customWaypoint.x - s.player.x;
+        const wdz = s.customWaypoint.z - s.player.z;
+        if (wdx * wdx + wdz * wdz < 81) {
+          s.customWaypoint = null;
+          this.missionBanner = {
+            title: `${s.tag}: ${this.language === 'ar' ? 'تم الوصول للوجهة' : 'Destination Reached'}`,
+            subtitle: this.language === 'ar' ? 'تمت إزالة العلامة من الخريطة.' : 'Waypoint marker cleared.',
+            kind: 'info',
+          };
+          this.bannerTimer = 2.8;
+        }
+      }
 
       if (i > 0) {
-        this._splitStreamFocus.push({ x: s.player.x, z: s.player.z });
-        this._splitTrafficFocus.push({
-          x: s.player.x,
-          y: veh ? veh.y : s.player.y,
-          z: s.player.z,
-          inVehicle: Boolean(veh),
-          onImpact: (intensity) => {
-            this.sound.playImpact(intensity);
-            s.cameraCtrl.addShake(intensity * 0.7);
-            if (!veh) s.player.applyDamage(Math.round(intensity * 24));
-          },
-        });
-        const pSpd = s.activeVehicle
-          ? Math.abs(s.activeVehicle.forwardSpeed)
-          : Math.hypot(s.player.vx, s.player.vz);
-        this._splitPedFocus.push({
-          x: s.player.x,
-          y: veh ? veh.y : s.player.y,
-          z: s.player.z,
-          speed: pSpd,
-          inVehicle: Boolean(s.activeVehicle),
-          onVehicleHitPedestrian: (killed) => {
-            s.wantedStars = Math.max(s.wantedStars, killed ? 3 : 2);
-            this.wanted.setMinimumStars(killed ? 3 : 2);
-            this.sound.playImpact(0.45);
-          },
-        });
-        this._splitSnowFocus.push({
-          x: s.player.x,
-          y: s.player.y,
-          z: s.player.z,
-          heading: s.player.heading,
-          onGround: s.player.onGround,
-          inInterior: false,
-          isSwimming: s.player.isSwimming,
-          inVehicle: Boolean(veh),
-        });
+        const fx = s.player.inInterior && s.activeInterior ? s.activeInterior.exteriorPos.x : s.player.x;
+        const fz = s.player.inInterior && s.activeInterior ? s.activeInterior.exteriorPos.z : s.player.z;
+        this._splitStreamFocus.push({ x: fx, z: fz });
+        if (!s.player.inInterior) {
+          this._splitTrafficFocus.push({
+            x: s.player.x,
+            y: veh ? veh.y : s.player.y,
+            z: s.player.z,
+            inVehicle: Boolean(veh),
+            onImpact: (intensity) => {
+              this.sound.playImpact(intensity);
+              s.cameraCtrl.addShake(intensity * 0.7);
+              if (!veh) s.player.applyDamage(Math.round(intensity * 24));
+            },
+          });
+          const pSpd = s.activeVehicle
+            ? Math.abs(s.activeVehicle.forwardSpeed)
+            : Math.hypot(s.player.vx, s.player.vz);
+          this._splitPedFocus.push({
+            x: s.player.x,
+            y: veh ? veh.y : s.player.y,
+            z: s.player.z,
+            speed: pSpd,
+            inVehicle: Boolean(s.activeVehicle),
+            onVehicleHitPedestrian: (killed) => {
+              s.wantedStars = Math.max(s.wantedStars, killed ? 3 : 2);
+              this.wanted.setMinimumStars(killed ? 3 : 2);
+              this.sound.playImpact(0.45);
+            },
+          });
+          this._splitSnowFocus.push({
+            x: s.player.x,
+            y: s.player.y,
+            z: s.player.z,
+            heading: s.player.heading,
+            onGround: s.player.onGround,
+            inInterior: false,
+            isSwimming: s.player.isSwimming,
+            inVehicle: Boolean(veh),
+          });
+        }
       }
     }
 
     this.localSplit.updateNameplatePositions();
 
     // 4. Shared World, Weather, Streaming, AI, Weapons, Wanted
-    this.weatherTime.update(dt, p0Slot.player.x, p0Slot.player.z, false, true);
+    const p0FocusX = p0Slot.player.inInterior && p0Slot.activeInterior ? p0Slot.activeInterior.exteriorPos.x : p0Slot.player.x;
+    const p0FocusZ = p0Slot.player.inInterior && p0Slot.activeInterior ? p0Slot.activeInterior.exteriorPos.z : p0Slot.player.z;
+    const allIndoors = slots.every((sl) => sl.player.inInterior);
+    this.weatherTime.update(dt, p0FocusX, p0FocusZ, allIndoors, true);
     this.world.updateLightsAndWater(
       this.simTime,
       this.weatherTime.isNight(),
@@ -4248,7 +4839,7 @@ export class CityWorldEngine {
         z: p0Slot.player.z,
         heading: p0Slot.player.heading,
         onGround: p0Slot.player.onGround,
-        inInterior: false,
+        inInterior: p0Slot.player.inInterior,
         isSwimming: p0Slot.player.isSwimming,
         inVehicle: Boolean(p0Slot.activeVehicle || p0Slot.passengerOfVehicle),
       },
@@ -4258,8 +4849,9 @@ export class CityWorldEngine {
     this.streamAccum += dt;
     if (this.streamAccum >= 0.25) {
       this.streamAccum = 0;
-      this.world.updateStreaming(p0Slot.player.x, p0Slot.player.z, this.streamRadius, this._splitStreamFocus);
+      this.world.updateStreaming(p0FocusX, p0FocusZ, this.streamRadius, this._splitStreamFocus);
     }
+    this.refreshGpsRoute(false);
 
     const rocketTargets = this.weapons.hasActiveRockets()
       ? [
@@ -4323,26 +4915,35 @@ export class CityWorldEngine {
       this._splitPedFocus
     );
 
-    // Police pursue nearest alive player
-    const aliveTargetSlot = slots.find((s) => !s.dead) ?? p0Slot;
-    const camDirX = -Math.sin(aliveTargetSlot.cameraCtrl.yaw);
-    const camDirZ = -Math.cos(aliveTargetSlot.cameraCtrl.yaw);
+    // Police pursue nearest alive outdoor player (never spawn police underground at y = -120)
+    const aliveOutdoorSlot = slots.find((s) => !s.dead && !s.player.inInterior);
+    const wantedTargetSlot = aliveOutdoorSlot ?? p0Slot;
+    const wantedTx = wantedTargetSlot.player.inInterior && wantedTargetSlot.activeInterior
+      ? wantedTargetSlot.activeInterior.exteriorPos.x
+      : wantedTargetSlot.player.x;
+    const wantedTy = wantedTargetSlot.player.inInterior ? 0 : wantedTargetSlot.player.y;
+    const wantedTz = wantedTargetSlot.player.inInterior && wantedTargetSlot.activeInterior
+      ? wantedTargetSlot.activeInterior.exteriorPos.z
+      : wantedTargetSlot.player.z;
+    const camDirX = -Math.sin(wantedTargetSlot.cameraCtrl.yaw);
+    const camDirZ = -Math.cos(wantedTargetSlot.cameraCtrl.yaw);
     this.wanted.update(
       dt,
-      aliveTargetSlot.player.x,
-      aliveTargetSlot.player.y,
-      aliveTargetSlot.player.z,
-      Boolean(aliveTargetSlot.activeVehicle),
+      wantedTx,
+      wantedTy,
+      wantedTz,
+      Boolean(wantedTargetSlot.activeVehicle),
       camDirX,
       camDirZ,
       this.world.colliders,
       this.weatherTime.isNight(),
       (dmg) => {
+        if (!aliveOutdoorSlot) return;
         this.sound.playImpact(0.75);
-        aliveTargetSlot.cameraCtrl.addShake(0.65);
-        if (!aliveTargetSlot.activeVehicle) aliveTargetSlot.player.applyDamage(dmg);
+        aliveOutdoorSlot.cameraCtrl.addShake(0.65);
+        if (!aliveOutdoorSlot.activeVehicle) aliveOutdoorSlot.player.applyDamage(dmg);
         else {
-          this.vehicleMgr.applyDamage(aliveTargetSlot.activeVehicle, Math.round(dmg * 0.7), (v) =>
+          this.vehicleMgr.applyDamage(aliveOutdoorSlot.activeVehicle, Math.round(dmg * 0.7), (v) =>
             this.handleSplitVehicleDestroyed(v)
           );
         }
@@ -4350,9 +4951,9 @@ export class CityWorldEngine {
       (ox, oy, oz, dx, dy, dz, hitTarget) => {
         this.weapons.spawnTracer(ox, oy, oz, dx, dy, dz, true);
         this.sound.playGunshot(false);
-        if (hitTarget) {
-          aliveTargetSlot.player.applyDamage(aliveTargetSlot.activeVehicle ? 3 : 8);
-          aliveTargetSlot.cameraCtrl.addShake(0.18);
+        if (hitTarget && aliveOutdoorSlot) {
+          aliveOutdoorSlot.player.applyDamage(aliveOutdoorSlot.activeVehicle ? 3 : 8);
+          aliveOutdoorSlot.cameraCtrl.addShake(0.18);
         }
       },
       () => {
@@ -4360,6 +4961,7 @@ export class CityWorldEngine {
         this.sound.playMissionCue('success');
       },
       (ox, oy, oz, isDirectHit, tx, ty, tz) => {
+        if (!aliveOutdoorSlot) return;
         this.sound.playRpgLaunch();
         this.weapons.launchJetRocket(ox, oy, oz, isDirectHit, tx, ty, tz);
       }
@@ -4406,6 +5008,10 @@ export class CityWorldEngine {
         s.camera.updateProjectionMatrix();
       }
 
+      // Per-viewport interior isolation so each player sees their own room (or shared room) independently
+      const viewportInteriorId = s.player.inInterior && s.activeInterior ? s.activeInterior.id : null;
+      this.interiors.setActiveInterior(viewportInteriorId);
+
       // Per-camera visibility isolation
       s.fpRig.root.visible = s.cameraCtrl.firstPerson && !s.dead;
       const savedOwnVis = s.player.root.visible;
@@ -4422,9 +5028,13 @@ export class CityWorldEngine {
           isRobotMorphed || !(s.cameraCtrl.firstPerson && !isOpenRider);
       }
 
-      // Show OTHER alive players' floating P1/P2/P3/P4 nameplates; hide own nameplate in own viewport
+      // Show OTHER alive players' floating P1/P2/P3/P4 nameplates in the same space; hide own nameplate
       for (let k = 0; k < slots.length; k++) {
-        slots[k].nameplate.sprite.visible = k !== i && !slots[k].dead;
+        const other = slots[k];
+        const sameSpace =
+          other.player.inInterior === s.player.inInterior &&
+          (!s.player.inInterior || other.activeInterior?.id === viewportInteriorId);
+        other.nameplate.sprite.visible = k !== i && !other.dead && sameSpace;
       }
 
       this.renderer.setViewport(vp.x, vp.y, vp.w, vp.h);
@@ -4439,6 +5049,7 @@ export class CityWorldEngine {
       }
     }
 
+    this.interiors.setActiveInterior(null);
     for (let k = 0; k < slots.length; k++) {
       slots[k].nameplate.sprite.visible = false;
     }
@@ -5470,22 +6081,33 @@ export class CityWorldEngine {
   }
 
   private refreshGpsRoute(force: boolean): void {
-    const refX = this.activeInterior ? this.activeInterior.exteriorPos.x : this.player.x;
-    const refZ = this.activeInterior ? this.activeInterior.exteriorPos.z : this.player.z;
-    const missionTarget = this.story.active
-      ? this.story.getGpsTarget()
-      : this.missions.getCurrentTargetPos();
-    const target = missionTarget ?? this.customWaypoint;
+    const splitSlot = this.localSplit.active
+      ? (this.localSplit.slots[this.activeSplitSlotForModal] ?? this.localSplit.slots[0] ?? null)
+      : null;
+    const curInterior = splitSlot ? splitSlot.activeInterior : this.activeInterior;
+    const curPlayer = splitSlot ? splitSlot.player : this.player;
+    const curVeh = splitSlot ? splitSlot.activeVehicle : this.activeVehicle;
+    const curWaypoint = splitSlot ? splitSlot.customWaypoint : this.customWaypoint;
+
+    const refX = curInterior ? curInterior.exteriorPos.x : curPlayer.x;
+    const refZ = curInterior ? curInterior.exteriorPos.z : curPlayer.z;
+    const missionTarget =
+      !this.localSplit.active && this.story.active
+        ? this.story.getGpsTarget()
+        : !this.localSplit.active
+          ? this.missions.getCurrentTargetPos()
+          : null;
+    const target = missionTarget ?? curWaypoint;
 
     this.gpsTargetPos = target;
-    if (!target || this.player.inInterior) {
+    if (!target || (curPlayer.inInterior && !this.localSplit.active)) {
       this.gpsPath = [];
       this.gpsLastTargetKey = '';
       this.gpsRenderer.update([], null, this.simTime);
       return;
     }
 
-    const targetKey = `${target.x.toFixed(1)},${target.z.toFixed(1)}`;
+    const targetKey = `${splitSlot ? splitSlot.index : 'sp'}_${target.x.toFixed(1)},${target.z.toFixed(1)}`;
     const movedSq = (refX - this.gpsLastCalcX) ** 2 + (refZ - this.gpsLastCalcZ) ** 2;
     const isCrossingOcean =
       (refX < 620 && (target.x >= 680 || target.z >= 580)) ||
@@ -5494,9 +6116,9 @@ export class CityWorldEngine {
     const isAirRoute =
       isCrossingOcean ||
       Boolean(
-        this.activeVehicle &&
-          (isAirplaneClass(this.activeVehicle.classId) ||
-            (isFlyingCarClass(this.activeVehicle.classId) && this.activeVehicle.wingsDeployed))
+        curVeh &&
+          (isAirplaneClass(curVeh.classId) ||
+            (isFlyingCarClass(curVeh.classId) && curVeh.wingsDeployed))
       );
 
     if (force || targetKey !== this.gpsLastTargetKey || movedSq > 12.25) {
@@ -5511,24 +6133,34 @@ export class CityWorldEngine {
         : computeRoadGpsPath(refX, refZ, target.x, target.z, this.world.colliders);
     }
 
-    const showCustomBeacon = !missionTarget && this.customWaypoint ? this.customWaypoint : null;
+    const showCustomBeacon = !missionTarget && curWaypoint && !curPlayer.inInterior ? curWaypoint : null;
     this.gpsRenderer.update(this.gpsPath, showCustomBeacon, this.simTime);
   }
 
   private pushHud(): void {
-    const ctx = this.getInteractionContext();
-    const refX = this.activeInterior ? this.activeInterior.exteriorPos.x : this.player.x;
-    const refZ = this.activeInterior ? this.activeInterior.exteriorPos.z : this.player.z;
+    const splitSlot = this.localSplit.active
+      ? (this.localSplit.slots[this.activeSplitSlotForModal] ?? this.localSplit.slots[0] ?? null)
+      : null;
+    const modalInterior = splitSlot ? splitSlot.activeInterior : this.activeInterior;
+    const modalPlayer = splitSlot ? splitSlot.player : this.player;
+    const modalVeh = splitSlot ? splitSlot.activeVehicle : this.activeVehicle;
+    const modalWaypoint = splitSlot ? splitSlot.customWaypoint : this.customWaypoint;
 
-    const markers: MapMarker[] = [
-      {
-        id: 'player',
-        type: 'player',
-        x: refX,
-        z: refZ,
-        heading: this.player.heading,
-      },
-    ];
+    const ctx = this.getInteractionContext();
+    const refX = modalInterior ? modalInterior.exteriorPos.x : modalPlayer.x;
+    const refZ = modalInterior ? modalInterior.exteriorPos.z : modalPlayer.z;
+
+    const markers: MapMarker[] = this.localSplit.active
+      ? []
+      : [
+          {
+            id: 'player',
+            type: 'player',
+            x: refX,
+            z: refZ,
+            heading: modalPlayer.heading,
+          },
+        ];
 
     this.vehicleMgr.vehicles.forEach((v) => {
       if (v === this.activeVehicle) return;
@@ -5584,12 +6216,12 @@ export class CityWorldEngine {
       }
     }
 
-    if (this.customWaypoint) {
+    if (modalWaypoint) {
       markers.push({
         id: 'wp',
         type: 'waypoint',
-        x: this.customWaypoint.x,
-        z: this.customWaypoint.z,
+        x: modalWaypoint.x,
+        z: modalWaypoint.z,
         label: this.language === 'ar' ? 'علامتك' : 'Waypoint',
       });
     }
@@ -5602,23 +6234,23 @@ export class CityWorldEngine {
         ? this.multiplayer.getRemoteVehicle(this.multiplayer.passenger.vehicleId)
         : undefined;
     const isPassengerRiding = Boolean(passengerRemoteVeh);
-    const speedKmh = this.activeVehicle
-      ? Math.round(Math.abs(this.activeVehicle.forwardSpeed) * 3.6)
+    const speedKmh = modalVeh
+      ? Math.round(Math.abs(modalVeh.forwardSpeed) * 3.6)
       : passengerRemoteVeh
         ? Math.round(Math.abs(passengerRemoteVeh.state.forwardSpeed) * 3.6)
         : 0;
-    const gear = !this.activeVehicle
+    const gear = !modalVeh
       ? isPassengerRiding
         ? 'D'
         : 'N'
-      : this.activeVehicle.forwardSpeed < -0.5
+      : modalVeh.forwardSpeed < -0.5
         ? 'R'
         : speedKmh < 2
           ? 'P'
           : String(Math.min(6, Math.max(1, Math.ceil(speedKmh / 28))));
 
     const activeMissionObj =
-      !this.story.active && this.missions.activeMission
+      !this.story.active && !this.localSplit.active && this.missions.activeMission
         ? {
             id: this.missions.activeMission.id,
             title:
@@ -5636,8 +6268,8 @@ export class CityWorldEngine {
         : null;
 
     const nearPed =
-      !this.activeVehicle && !isPassengerRiding && !this.player.inInterior && !this.player.isSwimming
-        ? Boolean(this.pedestrians.findNearestPedestrian(this.player.x, this.player.z, 2.8))
+      !modalVeh && !isPassengerRiding && !modalPlayer.inInterior && !modalPlayer.isSwimming
+        ? Boolean(this.pedestrians.findNearestPedestrian(modalPlayer.x, modalPlayer.z, 2.8))
         : false;
 
     const wantedRemainingSec =
@@ -5647,16 +6279,18 @@ export class CityWorldEngine {
           ? this.wanted.evadeDuration
           : 0;
 
+    const modalWeaponId = splitSlot ? splitSlot.weaponId : this.weapons.currentWeapon;
+
     this.onHudUpdate({
       phase: this.phase,
       language: this.language,
-      health: Math.round(this.player.health),
-      maxHealth: this.player.maxHealth,
-      armor: Math.round(this.player.armor),
-      maxArmor: this.player.maxArmor,
-      stamina: Math.round(this.player.stamina),
-      maxStamina: this.player.maxStamina,
-      money: this.money,
+      health: Math.round(modalPlayer.health),
+      maxHealth: modalPlayer.maxHealth,
+      armor: Math.round(modalPlayer.armor),
+      maxArmor: modalPlayer.maxArmor,
+      stamina: Math.round(modalPlayer.stamina),
+      maxStamina: modalPlayer.maxStamina,
+      money: splitSlot ? Math.round(splitSlot.money) : this.money,
       wantedStars: this.wanted.stars,
       wantedCooldownProgress: this.wanted.isSearching
         ? Math.min(1, this.wanted.evadeTimer / this.wanted.evadeDuration)
@@ -5668,67 +6302,67 @@ export class CityWorldEngine {
       timeLabel: this.weatherTime.formatClock(),
       timePhase: this.weatherTime.getTimePhase(),
       weather: this.weatherTime.weather,
-      inVehicle: Boolean(this.activeVehicle) || isPassengerRiding,
+      inVehicle: Boolean(modalVeh) || isPassengerRiding,
       isAirplane: Boolean(
-        this.activeVehicle &&
-          (isAirplaneClass(this.activeVehicle.classId) ||
-            (isFlyingCarClass(this.activeVehicle.classId) &&
-              (this.activeVehicle.wingsDeployed ||
-                this.activeVehicle.y > groundHeightAt(this.activeVehicle.x, this.activeVehicle.z) + 0.6)))
+        modalVeh &&
+          (isAirplaneClass(modalVeh.classId) ||
+            (isFlyingCarClass(modalVeh.classId) &&
+              (modalVeh.wingsDeployed ||
+                modalVeh.y > groundHeightAt(modalVeh.x, modalVeh.z) + 0.6)))
       ),
-      canDeployWings: Boolean(this.activeVehicle && isFlyingCarClass(this.activeVehicle.classId)),
-      wingsDeployed: Boolean(this.activeVehicle?.wingsDeployed),
-      canTransformRobot: Boolean(this.activeVehicle && isRobotCarClass(this.activeVehicle.classId)),
+      canDeployWings: Boolean(modalVeh && isFlyingCarClass(modalVeh.classId)),
+      wingsDeployed: Boolean(modalVeh?.wingsDeployed),
+      canTransformRobot: Boolean(modalVeh && isRobotCarClass(modalVeh.classId)),
       isRobotTransformed: Boolean(
-        this.activeVehicle && isRobotCarClass(this.activeVehicle.classId) && this.activeVehicle.robotTransformed
+        modalVeh && isRobotCarClass(modalVeh.classId) && modalVeh.robotTransformed
       ),
       altitude:
-        this.activeVehicle && canFlyVehicle(this.activeVehicle.classId)
-          ? Math.max(0, Math.round(this.activeVehicle.y - Math.max(groundHeightAt(this.activeVehicle.x, this.activeVehicle.z), -0.35)))
+        modalVeh && canFlyVehicle(modalVeh.classId)
+          ? Math.max(0, Math.round(modalVeh.y - Math.max(groundHeightAt(modalVeh.x, modalVeh.z), -0.35)))
           : 0,
-      firstPerson: this.cameraCtrl.firstPerson,
-      vehicleName: this.activeVehicle
+      firstPerson: splitSlot ? splitSlot.cameraCtrl.firstPerson : this.cameraCtrl.firstPerson,
+      vehicleName: modalVeh
         ? this.language === 'ar'
-          ? this.activeVehicle.rig.spec.nameAr
-          : this.activeVehicle.rig.spec.name
+          ? modalVeh.rig.spec.nameAr
+          : modalVeh.rig.spec.name
         : passengerRemoteVeh
           ? this.language === 'ar'
             ? passengerRemoteVeh.rig.spec.nameAr
             : passengerRemoteVeh.rig.spec.name
           : '',
-      vehicleMaxKmh: this.activeVehicle
-        ? Math.round(this.activeVehicle.rig.spec.maxSpeed * 3.6)
+      vehicleMaxKmh: modalVeh
+        ? Math.round(modalVeh.rig.spec.maxSpeed * 3.6)
         : passengerRemoteVeh
           ? Math.round(passengerRemoteVeh.rig.spec.maxSpeed * 3.6)
           : 0,
-      vehicleHealth: this.activeVehicle
-        ? Math.round(this.activeVehicle.hp)
+      vehicleHealth: modalVeh
+        ? Math.round(modalVeh.hp)
         : passengerRemoteVeh
           ? Math.round(passengerRemoteVeh.state.hp)
           : 100,
       speedKmh,
       gear,
-      headlightsOn: Boolean(this.activeVehicle?.headlightsOn),
-      turnSignal: this.activeVehicle?.turnSignal ?? 0,
-      isSwimming: this.player.isSwimming,
-      isSprinting: this.player.isSprinting,
+      headlightsOn: Boolean(modalVeh?.headlightsOn),
+      turnSignal: modalVeh?.turnSignal ?? 0,
+      isSwimming: modalPlayer.isSwimming,
+      isSprinting: modalPlayer.isSprinting,
       nearPedestrian: nearPed,
-      weaponId: this.weapons.currentWeapon,
-      weaponName: this.weapons.getSpec().name,
-      ammo: this.weapons.ammoByWeapon[this.weapons.currentWeapon],
-      ownedWeapons: Array.from(this.weapons.ownedWeapons) as WeaponId[],
-      ownedVehicles: Array.from(this.ownedVehicles),
-      ownedSkins: Array.from(this.ownedSkins),
-      ownedHouses: Array.from(this.ownedHouses),
-      activeSkin: this.player.activeSkin,
+      weaponId: modalWeaponId,
+      weaponName: WEAPON_CATALOG[modalWeaponId].name,
+      ammo: splitSlot ? splitSlot.ammoByWeapon[modalWeaponId] : this.weapons.ammoByWeapon[modalWeaponId],
+      ownedWeapons: Array.from(splitSlot ? splitSlot.ownedWeapons : this.weapons.ownedWeapons) as WeaponId[],
+      ownedVehicles: Array.from(splitSlot ? splitSlot.ownedVehicles : this.ownedVehicles),
+      ownedSkins: Array.from(splitSlot ? splitSlot.ownedSkins : this.ownedSkins),
+      ownedHouses: Array.from(splitSlot ? splitSlot.ownedHouses : this.ownedHouses),
+      activeSkin: modalPlayer.activeSkin,
       qualityMode: this.qualityMode,
-      interactionPrompt: ctx.prompt,
+      interactionPrompt: splitSlot ? splitSlot.interactionPrompt : ctx.prompt,
       activeMission: activeMissionObj,
       missionBanner: this.missionBanner,
-      activeInterior: this.activeInterior,
-      playerPos: { x: refX, y: this.player.y, z: refZ, heading: this.player.heading },
+      activeInterior: modalInterior,
+      playerPos: { x: refX, y: modalPlayer.y, z: refZ, heading: modalPlayer.heading },
       markers,
-      customWaypoint: this.customWaypoint,
+      customWaypoint: modalWaypoint,
       gpsPath: this.gpsPath,
       gpsTargetPos: this.gpsTargetPos,
       muted: this.sound.muted,
@@ -5738,7 +6372,7 @@ export class CityWorldEngine {
       hasSavedGame: this.hasSavedGame,
       lastSavedAt: this.lastSavedAt,
       multiplayer: this.multiplayer.getHudState(),
-      localSplit: this.localSplit.getHudState(this.language, this.wanted.stars),
+      localSplit: this.localSplit.getHudState(this.language, this.wanted.stars, this.activeSplitSlotForModal),
       story: this.story.getHudState(this.language),
       wastedFailedMission: this.wastedFailedMissionName,
     });
