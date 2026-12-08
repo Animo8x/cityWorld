@@ -37,6 +37,11 @@ export interface VehicleRig {
   lightbarBlue?: THREE.Mesh;
   spec: VehicleSpec;
   paintMat: THREE.MeshStandardMaterial;
+  glassMat?: THREE.MeshStandardMaterial;
+  wiperLeftPivot?: THREE.Group;
+  wiperRightPivot?: THREE.Group;
+  setWiperAngle?: (angle: number) => void;
+  setHyperVisuals?: (enabled: boolean) => void;
   damage: { front: number; rear: number; left: number; right: number; charred: boolean };
   applyImpactDent: (localX: number, localZ: number, severity: number) => void;
   addBulletHole: (localX: number, localY: number, localZ: number, nx: number, ny: number, nz: number) => void;
@@ -244,7 +249,7 @@ export function attachNpcRiderToRig(rig: VehicleRig, classId: VehicleClassId): v
   rig.npcRightLegPivot = rightLegPivot;
 }
 
-export function buildVehicleMesh(
+function buildVehicleMeshInner(
   classId: VehicleClassId,
   colorHex?: number,
   withSpotLight = false
@@ -3073,4 +3078,132 @@ export function buildVehicleMesh(
       disposables.forEach((d) => d.dispose());
     },
   };
+}
+
+const SCISSOR_DOOR_CLASSES = new Set<VehicleClassId>([
+  'supercar',
+  'hyper_viper',
+  'track_phantom',
+  'nova_x',
+  'voxel_jesko',
+  'voxel_bolide',
+  'voxel_revuelto',
+  'voxel_centenario',
+  'voxel_sesto',
+  'voxel_bugatti_vgt',
+  'gold_wing_coupe',
+  'gold_wing_hyper',
+  'gold_wing_sovereign',
+]);
+
+export function buildVehicleMesh(
+  classId: VehicleClassId,
+  colorHex?: number,
+  withSpotLight = false
+): VehicleRig {
+  const rig = buildVehicleMeshInner(classId, colorHex, withSpotLight);
+  const extraDisposables: Array<{ dispose: () => void }> = [];
+
+  let detectedGlassMat: THREE.MeshStandardMaterial | undefined;
+  rig.bodyGroup.traverse((obj) => {
+    if (detectedGlassMat) return;
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = (obj as THREE.Mesh).material;
+      if (
+        m instanceof THREE.MeshStandardMaterial &&
+        m.transparent &&
+        m.opacity > 0.7 &&
+        m.roughness <= 0.15
+      ) {
+        detectedGlassMat = m;
+      }
+    }
+  });
+  rig.glassMat = detectedGlassMat;
+
+  const basePaintRoughness = rig.paintMat.roughness;
+  const basePaintMetalness = rig.paintMat.metalness;
+  const baseGlassRoughness = detectedGlassMat ? detectedGlassMat.roughness : 0.1;
+  const baseGlassMetalness = detectedGlassMat ? detectedGlassMat.metalness : 0.45;
+
+  const isFourWheelCar =
+    classId !== 'motorcycle' &&
+    classId !== 'bicycle' &&
+    classId !== 'speed_bicycle' &&
+    classId !== 'airplane' &&
+    !classId.startsWith('mech_') &&
+    !classId.startsWith('meme_');
+
+  if (isFourWheelCar) {
+    const spec = rig.spec;
+    const w = spec.width;
+    const l = spec.length;
+    const h = spec.height;
+    const gc = Math.max(0.18, spec.wheelRadius * 0.72);
+    const wiperBaseH = THREE.MathUtils.clamp(h * 0.37, 0.34, 0.64);
+
+    // Articulated Windshield Wipers (shown & swept cleanly during rain in Hyper mode)
+    const wiperLen = THREE.MathUtils.clamp(w * 0.34, 0.36, 0.62);
+    const wiperGeo = new THREE.BoxGeometry(wiperLen, 0.025, 0.03);
+    wiperGeo.translate(wiperLen * 0.46, 0, 0);
+    extraDisposables.push(wiperGeo);
+
+    const wiperLeftPivot = new THREE.Group();
+    wiperLeftPivot.position.set(-w * 0.24, gc + wiperBaseH + 0.08, l * 0.21);
+    const wiperLMesh = new THREE.Mesh(wiperGeo, sharedDarkTrimMat);
+    wiperLeftPivot.add(wiperLMesh);
+    wiperLeftPivot.visible = false;
+
+    const wiperRightPivot = new THREE.Group();
+    wiperRightPivot.position.set(w * 0.05, gc + wiperBaseH + 0.08, l * 0.21);
+    const wiperRMesh = new THREE.Mesh(wiperGeo, sharedDarkTrimMat);
+    wiperRightPivot.add(wiperRMesh);
+    wiperRightPivot.visible = false;
+
+    rig.cabinGroup.add(wiperLeftPivot, wiperRightPivot);
+    rig.wiperLeftPivot = wiperLeftPivot;
+    rig.wiperRightPivot = wiperRightPivot;
+
+    rig.setWiperAngle = (angle: number) => {
+      const active = Math.abs(angle) > 0.002;
+      wiperLeftPivot.visible = active;
+      wiperRightPivot.visible = active;
+      wiperLeftPivot.rotation.z = angle;
+      wiperRightPivot.rotation.z = angle;
+    };
+  }
+
+  let hyperVisualsOn = false;
+  rig.setHyperVisuals = (enabled: boolean) => {
+    hyperVisualsOn = enabled;
+    if (!rig.damage.charred) {
+      rig.paintMat.roughness = enabled ? Math.max(0.08, basePaintRoughness * 0.56) : basePaintRoughness;
+      rig.paintMat.metalness = enabled ? Math.min(0.95, Math.max(basePaintMetalness, 0.52)) : basePaintMetalness;
+      rig.paintMat.envMapIntensity = enabled ? 2.55 : 1.0;
+    }
+    if (detectedGlassMat) {
+      detectedGlassMat.roughness = enabled ? 0.03 : baseGlassRoughness;
+      detectedGlassMat.metalness = enabled ? 0.92 : baseGlassMetalness;
+      detectedGlassMat.envMapIntensity = enabled ? 2.85 : 1.0;
+    }
+    if (!enabled && rig.setWiperAngle) {
+      rig.setWiperAngle(0);
+    }
+  };
+
+  const origReset = rig.resetDamage;
+  rig.resetDamage = () => {
+    origReset();
+    if (hyperVisualsOn && rig.setHyperVisuals) {
+      rig.setHyperVisuals(true);
+    }
+  };
+
+  const origDispose = rig.dispose;
+  rig.dispose = () => {
+    origDispose();
+    extraDisposables.forEach((d) => d.dispose());
+  };
+
+  return rig;
 }

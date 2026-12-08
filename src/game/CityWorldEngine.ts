@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { PedestrianSystem } from './ai/pedestrianSystem';
 import { TrafficAgent, TrafficSystem } from './ai/trafficSystem';
 import { SoundEngine } from './audio/soundEngine';
@@ -25,6 +29,7 @@ import {
   StoryCallbacks,
   StoryModeSystem,
 } from './story/storyMode';
+import { HighwayDodgeSystem } from './story/highwayDodgeMode';
 import {
   clearSinglePlayerSave,
   loadSinglePlayerSave,
@@ -35,6 +40,7 @@ import {
   GamePhase,
   GpsPoint,
   HudSnapshot,
+  HyperQualitySettings,
   InteriorPortalDef,
   Language,
   LocalSplitCount,
@@ -88,6 +94,11 @@ export class CityWorldEngine {
   private isSoftwareGl: boolean;
   private isMobile: boolean;
   private qualityMode: QualityMode = 'medium';
+  private hyperSettings: HyperQualitySettings = {
+    resolutionScale: 1.0,
+    shadowTier: '4k',
+    reflectionsEnabled: true,
+  };
   private language: Language = 'en';
   private shadowFrameCounter = 0;
   private streamRadius = 640;
@@ -121,6 +132,9 @@ export class CityWorldEngine {
   private _splitPedFocus: Array<{ x: number; y: number; z: number; speed: number; inVehicle: boolean; onVehicleHitPedestrian?: (killed: boolean) => void }> = [];
   private _splitSnowFocus: Array<{ x: number; y: number; z: number; heading: number; onGround: boolean; inInterior: boolean; isSwimming: boolean; inVehicle: boolean }> = [];
   private story!: StoryModeSystem;
+  private dodge!: HighwayDodgeSystem;
+  private dodgeBestTimeSec = 0;
+  private dodgeSteerDir: -1 | 0 | 1 = 0;
   private freeRoamBackup: SinglePlayerSaveData | null = null;
   private storyRewardAwarded = false;
 
@@ -185,6 +199,45 @@ export class CityWorldEngine {
   private fpsFrames = 0;
   private currentFps = 60;
   private envTexture: THREE.Texture | null = null;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private hyperEnvTexture: THREE.Texture | null = null;
+  private hyperEnvScene: THREE.Scene | null = null;
+  private hyperSkyMat: THREE.MeshBasicMaterial | null = null;
+  private hyperGroundMat: THREE.MeshBasicMaterial | null = null;
+  private hyperSunMesh: THREE.Mesh | null = null;
+  private hyperSunMat: THREE.MeshBasicMaterial | null = null;
+  private lastHyperEnvHour = -999;
+  private _sunDirTmp = new THREE.Vector3(0.45, 0.78, 0.42).normalize();
+  private _sunColTmp = new THREE.Color(0xfff5e4);
+  private _skyColTmp = new THREE.Color(0x6cb4e8);
+  private vehicleDoorTransition: {
+    mode: 'enter' | 'exit';
+    vehicle: WorldVehicle;
+    elapsed: number;
+    duration: number;
+    startX: number;
+    startY: number;
+    startZ: number;
+    endX: number;
+    endY: number;
+    endZ: number;
+    heading: number;
+    finalizeEnter?: () => void;
+  } | null = null;
+  private portalDoorTransition: {
+    mode: 'enter' | 'exit';
+    portal: InteriorPortalDef;
+    elapsed: number;
+    duration: number;
+    startX: number;
+    startY: number;
+    startZ: number;
+    endX: number;
+    endY: number;
+    endZ: number;
+    heading: number;
+  } | null = null;
   private readonly emptyRocketTargets: Array<{ x: number; y: number; z: number; radius: number }> = [];
 
   constructor(container: HTMLElement, onHudUpdate: (hud: HudSnapshot) => void) {
@@ -269,6 +322,7 @@ export class CityWorldEngine {
     this.missions = new MissionSystem(this.scene);
     this.gpsRenderer = new GpsPathRenderer(this.scene);
     this.story = new StoryModeSystem(this.scene);
+    this.dodge = new HighwayDodgeSystem(this.scene, this.dodgeBestTimeSec);
     this.localSplit = new LocalSplitScreenManager(
       this.scene,
       this.player,
@@ -293,6 +347,7 @@ export class CityWorldEngine {
         inInterior: this.player.inInterior,
       }),
       applyServerTeleport: (x, y, z, heading) => {
+        this.cancelTransitions();
         if (this.player.inInterior && this.activeInterior) {
           this.exitInterior();
         }
@@ -446,6 +501,16 @@ export class CityWorldEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    if (
+      this.composer &&
+      this.qualityMode === 'hyper' &&
+      this.hyperSettings.reflectionsEnabled &&
+      !this.isSoftwareGl &&
+      !this.localSplit.active
+    ) {
+      this.composer.setSize(w, h);
+      this.bloomPass?.setSize(w, h);
+    }
   };
 
   private handleBlur = () => {
@@ -741,6 +806,7 @@ export class CityWorldEngine {
   }
 
   public toggleFirstPerson(): void {
+    if (this.dodge.active) return;
     this.sound.init();
     const fp = this.cameraCtrl.toggleFirstPerson(this.activeVehicle?.heading ?? this.player.heading);
     if (!fp && this.activeVehicle) {
@@ -789,8 +855,32 @@ export class CityWorldEngine {
     }
   }
 
+  public setHyperQualitySettings(patch: Partial<HyperQualitySettings>): void {
+    this.hyperSettings = {
+      resolutionScale:
+        typeof patch.resolutionScale === 'number'
+          ? THREE.MathUtils.clamp(patch.resolutionScale, 0.35, 1.0)
+          : this.hyperSettings.resolutionScale,
+      shadowTier: patch.shadowTier ?? this.hyperSettings.shadowTier,
+      reflectionsEnabled:
+        typeof patch.reflectionsEnabled === 'boolean'
+          ? patch.reflectionsEnabled
+          : this.hyperSettings.reflectionsEnabled,
+    };
+    if (this.qualityMode === 'hyper') {
+      this.applyQualitySettings();
+    }
+    if (!this.multiplayer.isActive() && !this.localSplit.active && (this.phase !== 'title' || this.hasSavedGame)) {
+      this.saveSinglePlayerProgress(false);
+    } else {
+      this.pushHud();
+    }
+  }
+
   private applyQualitySettings(): void {
     const dpr = window.devicePixelRatio || 1;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
     let targetPr = 1.0;
     let shadowsOn = false;
     let shadowAuto = false;
@@ -798,6 +888,9 @@ export class CityWorldEngine {
     let trafficCount = 28;
     let pedCount = 28;
     let useEnvIbl = true;
+    let hyperShadowSize = this.isMobile ? 1024 : 2048;
+    let hyperShadowFrustum = this.isMobile ? 95 : 125;
+    let hyperShadowRadius = 1.0;
 
     switch (this.qualityMode) {
       case 'very_low':
@@ -859,6 +952,37 @@ export class CityWorldEngine {
         trafficCount = 44;
         pedCount = 42;
         break;
+      case 'hyper': {
+        const hs = this.hyperSettings;
+        const tNorm = THREE.MathUtils.clamp((hs.resolutionScale - 0.35) / 0.65, 0, 1);
+        const maxTex = this.renderer.capabilities?.maxTextureSize || 4096;
+        const safeCap = Math.max(1.0, (maxTex * 0.8) / Math.max(w, h, 640));
+        const desiredPr = 1.0 + tNorm * Math.max(1.5, Math.min(dpr * 1.1, 1.75));
+        targetPr = Math.min(desiredPr, safeCap, 2.75);
+        shadowsOn = !this.isSoftwareGl && hs.shadowTier !== 'off';
+        shadowAuto = hs.shadowTier !== 'off';
+        this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        if (hs.shadowTier === 'medium') {
+          hyperShadowSize = 1024;
+          hyperShadowFrustum = 115;
+          hyperShadowRadius = 1.2;
+        } else if (hs.shadowTier === 'high') {
+          hyperShadowSize = 2048;
+          hyperShadowFrustum = 140;
+          hyperShadowRadius = 1.8;
+        } else {
+          hyperShadowSize = 4096;
+          hyperShadowFrustum = 165;
+          hyperShadowRadius = 2.4;
+        }
+        farPlane = Math.round(1020 + tNorm * 780);
+        this.streamRadius = Math.round(720 + tNorm * 430);
+        this.trafficCullDist = Math.round(320 + tNorm * 200);
+        this.pedCullDist = Math.round(220 + tNorm * 120);
+        trafficCount = Math.round(34 + tNorm * 20);
+        pedCount = Math.round(30 + tNorm * 20);
+        break;
+      }
     }
 
     // Automatic split-screen multi-camera performance scaling (2P, 3P, 4P)
@@ -886,7 +1010,33 @@ export class CityWorldEngine {
       }
     }
 
-    if (useEnvIbl && !this.isSoftwareGl) {
+    const isHyperMode = this.qualityMode === 'hyper' && !this.isSoftwareGl && !this.localSplit?.active;
+    const isHyperReflections = isHyperMode && this.hyperSettings.reflectionsEnabled;
+
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : targetPr);
+    this.renderer.setSize(w, h, false);
+    this.renderer.toneMappingExposure = isHyperReflections ? 1.16 : 1.08;
+
+    this.renderer.shadowMap.enabled = shadowsOn;
+    this.weatherTime.setShadowsEnabled(shadowsOn);
+    this.weatherTime.setHyperBoost(isHyperReflections);
+    this.weatherTime.setShadowConfig(
+      isHyperMode ? hyperShadowSize : this.isMobile ? 1024 : 2048,
+      isHyperMode ? hyperShadowFrustum : this.isMobile ? 95 : 125,
+      isHyperMode ? hyperShadowRadius : 1.0
+    );
+    this.renderer.shadowMap.autoUpdate = shadowAuto;
+    this.renderer.shadowMap.needsUpdate = true;
+
+    this.world.setHyperRealism(isHyperReflections);
+    this.vehicleMgr.setHyperMode(isHyperMode);
+    this.dodge?.setHyperMode(isHyperMode);
+    this.scene.environmentIntensity = isHyperReflections ? 1.48 : 1.0;
+
+    if (isHyperReflections) {
+      this.ensureHyperEnv(true);
+      this.ensureComposer(w, h, targetPr);
+    } else if (useEnvIbl && !this.isSoftwareGl) {
       if (!this.envTexture) {
         const pmrem = new THREE.PMREMGenerator(this.renderer);
         this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -896,16 +1046,6 @@ export class CityWorldEngine {
     } else {
       this.scene.environment = null;
     }
-
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : targetPr);
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
-    this.renderer.setSize(w, h, false);
-
-    this.renderer.shadowMap.enabled = shadowsOn;
-    this.weatherTime.setShadowsEnabled(shadowsOn);
-    this.renderer.shadowMap.autoUpdate = shadowAuto;
-    this.renderer.shadowMap.needsUpdate = true;
 
     this.traffic.setActiveCount(trafficCount);
     this.pedestrians.setActiveCount(pedCount);
@@ -918,6 +1058,119 @@ export class CityWorldEngine {
         s.camera.updateProjectionMatrix();
       }
     }
+  }
+
+  private ensureHyperEnv(force = false): void {
+    if (this.isSoftwareGl) return;
+    const curHour = this.weatherTime.timeHours;
+    if (!force && this.hyperEnvTexture && Math.abs(curHour - this.lastHyperEnvHour) < 0.65) {
+      return;
+    }
+    if (!this.hyperEnvScene) {
+      this.hyperEnvScene = new THREE.Scene();
+      this.hyperSkyMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.BackSide });
+      const skySphere = new THREE.Mesh(new THREE.SphereGeometry(28, 16, 12), this.hyperSkyMat);
+      this.hyperGroundMat = new THREE.MeshBasicMaterial({ color: 0x1e293b, side: THREE.DoubleSide });
+      const groundDisc = new THREE.Mesh(new THREE.CircleGeometry(26, 20), this.hyperGroundMat);
+      groundDisc.rotation.x = -Math.PI / 2;
+      groundDisc.position.y = -1.5;
+      this.hyperSunMat = new THREE.MeshBasicMaterial({ color: 0xfff5e4 });
+      this.hyperSunMesh = new THREE.Mesh(new THREE.SphereGeometry(2.6, 12, 12), this.hyperSunMat);
+      this.hyperEnvScene.add(skySphere, groundDisc, this.hyperSunMesh);
+    }
+    this.weatherTime.getSunDirection(this._sunDirTmp);
+    this.weatherTime.getSunColor(this._sunColTmp);
+    this.weatherTime.getSkyColor(this._skyColTmp);
+    const daylight = this.weatherTime.getDaylightFactor();
+
+    if (this.hyperSkyMat) {
+      this.hyperSkyMat.color.copy(this._skyColTmp);
+    }
+    if (this.hyperGroundMat) {
+      this.hyperGroundMat.color.setHex(daylight > 0.25 ? 0x475569 : 0x0b1120);
+    }
+    if (this.hyperSunMesh && this.hyperSunMat) {
+      this.hyperSunMesh.position.copy(this._sunDirTmp).multiplyScalar(18);
+      this.hyperSunMat.color.copy(this._sunColTmp).multiplyScalar(daylight > 0.15 ? 4.4 : 1.15);
+    }
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const nextTex = pmrem.fromScene(this.hyperEnvScene, 0.028).texture;
+    pmrem.dispose();
+    this.hyperEnvTexture?.dispose();
+    this.hyperEnvTexture = nextTex;
+    this.scene.environment = nextTex;
+    this.lastHyperEnvHour = curHour;
+  }
+
+  private ensureComposer(w: number, h: number, pr: number): void {
+    if (this.isSoftwareGl) return;
+    if (!this.composer) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.26, 0.48, 0.94);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+    }
+    this.composer.setPixelRatio(pr);
+    this.composer.setSize(w, h);
+    this.bloomPass?.setSize(w, h);
+  }
+
+  private cancelTransitions(): void {
+    if (this.vehicleDoorTransition) {
+      this.vehicleDoorTransition.vehicle.targetDoorOpen = 0;
+      this.vehicleDoorTransition = null;
+    }
+    if (this.portalDoorTransition) {
+      this.world.setPortalDoorTarget(this.portalDoorTransition.portal.id, 0);
+      this.portalDoorTransition = null;
+    }
+  }
+
+  private enterPortalImmediate(portal: InteriorPortalDef): void {
+    this.activeInterior = portal;
+    this.interiors.setActiveInterior(portal.id);
+    this.player.inInterior = true;
+    this.player.interiorCenterX = portal.interiorCenter.x;
+    this.player.interiorCenterZ = portal.interiorCenter.z;
+    this.player.interiorFloorY = portal.interiorCenter.y;
+    const isHouse = portal.kind === 'house';
+    const isPs5Lounge = portal.kind === 'ps5_lounge';
+    const tier = portal.houseSizeTier ?? 1;
+    this.player.interiorHalfW = isHouse
+      ? tier === 1
+        ? 8
+        : tier === 2
+          ? 10
+          : tier === 3
+            ? 13
+            : 16
+      : isPs5Lounge
+        ? 12
+        : 11;
+    this.player.interiorHalfD = isHouse ? (tier === 1 ? 8 : tier === 2 ? 10 : tier === 3 ? 12 : 14) : 11;
+    this.player.x = portal.interiorCenter.x;
+    this.player.y = portal.interiorCenter.y;
+    this.player.z = portal.interiorCenter.z + (this.player.interiorHalfD - 3);
+    this.player.heading = Math.PI;
+    this.player.root.position.set(this.player.x, this.player.y, this.player.z);
+    this.player.root.rotation.y = this.player.heading;
+    this.cameraCtrl.snapTo(
+      this.player.x,
+      this.player.y,
+      this.player.z,
+      this.player.heading,
+      true,
+      {
+        centerX: this.player.interiorCenterX,
+        centerZ: this.player.interiorCenterZ,
+        halfW: this.player.interiorHalfW + 0.25,
+        halfD: this.player.interiorHalfD + 0.25,
+      }
+    );
+    this.sound.playDoorLatch();
+    this.pushHud();
   }
 
   private loadSinglePlayerProgress(): void {
@@ -937,6 +1190,8 @@ export class CityWorldEngine {
     this.ownedSkins = new Set<PlayerSkinId>(saved.ownedSkins);
     this.ownedHouses = new Set<string>(saved.ownedHouses);
     this.missions.completedIds = new Set<string>(saved.completedMissionIds);
+    this.dodgeBestTimeSec = saved.dodgeBestTimeSec ?? 0;
+    this.dodge.syncBestTimeFromSave(this.dodgeBestTimeSec);
 
     this.player.x = saved.player.x;
     this.player.y = saved.player.y;
@@ -960,6 +1215,9 @@ export class CityWorldEngine {
     this.weatherTime.timeHours = saved.environment.timeHours;
     this.weatherTime.setWeatherImmediate(saved.environment.weather);
     this.qualityMode = saved.environment.qualityMode;
+    if (saved.environment.hyperSettings) {
+      this.hyperSettings = { ...saved.environment.hyperSettings };
+    }
     this.sound.setMuted(saved.environment.muted);
   }
 
@@ -998,17 +1256,38 @@ export class CityWorldEngine {
       ownedSkins: Array.from(this.ownedSkins),
       ownedHouses: Array.from(this.ownedHouses),
       completedMissionIds: Array.from(this.missions.completedIds),
+      dodgeBestTimeSec: this.dodgeBestTimeSec,
       environment: {
         timeHours: this.weatherTime.timeHours,
         weather: this.weatherTime.weather,
         qualityMode: this.qualityMode,
+        hyperSettings: { ...this.hyperSettings },
         muted: this.sound.muted,
       },
     };
   }
 
+  private persistDodgeProgress(): void {
+    const snapshot: SinglePlayerSaveData = this.freeRoamBackup
+      ? {
+          ...this.freeRoamBackup,
+          savedAt: Date.now(),
+          money: Math.max(0, Math.round(this.money)),
+          dodgeBestTimeSec: Math.max(this.freeRoamBackup.dodgeBestTimeSec ?? 0, this.dodgeBestTimeSec),
+        }
+      : this.buildSaveSnapshot();
+    if (this.freeRoamBackup) {
+      this.freeRoamBackup.money = snapshot.money;
+      this.freeRoamBackup.dodgeBestTimeSec = snapshot.dodgeBestTimeSec;
+    }
+    if (saveSinglePlayerGame(snapshot)) {
+      this.hasSavedGame = true;
+      this.lastSavedAt = snapshot.savedAt;
+    }
+  }
+
   public saveSinglePlayerProgress(showBanner = true): boolean {
-    if (this.multiplayer.isActive() || this.localSplit.active || this.story.active) {
+    if (this.multiplayer.isActive() || this.localSplit.active || this.story.active || this.dodge.active) {
       return false;
     }
     const snapshot = this.buildSaveSnapshot();
@@ -1388,6 +1667,17 @@ export class CityWorldEngine {
     this.firingActive = false;
     this.phase = 'playing';
 
+    if (storyId === 'car_dodge') {
+      this.dodgeSteerDir = 0;
+      this.weatherTime.timeHours = 11.5;
+      this.weatherTime.setWeatherImmediate('clear');
+      this.dodge.syncBestTimeFromSave(this.dodgeBestTimeSec);
+      this.dodge.start(this.camera);
+      this.sound.playMissionCue('start');
+      this.pushHud();
+      return true;
+    }
+
     return this.story.startStory(this.getStoryCallbacks(), this.language, storyId);
   }
 
@@ -1508,10 +1798,47 @@ export class CityWorldEngine {
     this.pushHud();
   }
 
+  public setDodgeSteer(dir: -1 | 0 | 1): void {
+    this.dodgeSteerDir = dir;
+  }
+
+  public retryDodgeMode(): void {
+    if (!this.dodge.active) return;
+    this.sound.init();
+    this.dodgeSteerDir = 0;
+    this.held.clear();
+    this.dodge.retry(this.camera);
+    this.phase = 'playing';
+    this.pushHud();
+  }
+
+  public exitDodgeToMenu(): void {
+    if (this.freeRoamBackup) {
+      this.freeRoamBackup.money = Math.max(this.freeRoamBackup.money, this.money);
+      this.freeRoamBackup.dodgeBestTimeSec = Math.max(
+        this.freeRoamBackup.dodgeBestTimeSec ?? 0,
+        this.dodgeBestTimeSec
+      );
+    }
+    this.dodge.stop();
+    this.dodgeSteerDir = 0;
+    this.held.clear();
+    this.camera.fov = 60;
+    this.camera.updateProjectionMatrix();
+    this.restoreFromStoryMode(false);
+    this.phase = 'title';
+    this.pushHud();
+  }
+
   public startNewSinglePlayerGame(): void {
     this.sound.init();
     this.wastedFailedMissionName = null;
     if (this.localSplit.active) this.teardownLocalSplitScreen();
+    if (this.dodge.active) {
+      this.dodge.stop();
+      this.camera.fov = 60;
+      this.camera.updateProjectionMatrix();
+    }
     if (this.story.active) this.restoreFromStoryMode(false);
     this.resetSinglePlayerProgress();
     this.startGame();
@@ -1521,6 +1848,11 @@ export class CityWorldEngine {
     this.sound.init();
     this.wastedFailedMissionName = null;
     if (this.localSplit.active) this.teardownLocalSplitScreen();
+    if (this.dodge.active) {
+      this.dodge.stop();
+      this.camera.fov = 60;
+      this.camera.updateProjectionMatrix();
+    }
     if (this.story.active) this.restoreFromStoryMode(false);
     const resumed = this.hasSavedGame;
     this.phase = 'playing';
@@ -1550,6 +1882,7 @@ export class CityWorldEngine {
   }
 
   public startLocalSplitScreen(count: 2 | 3 | 4): void {
+    this.cancelTransitions();
     this.sound.init();
     this.wastedFailedMissionName = null;
     if (this.story.active) this.restoreFromStoryMode(false);
@@ -1844,9 +2177,13 @@ export class CityWorldEngine {
   }
 
   public setPhase(next: GamePhase): void {
+    if (next === 'title') {
+      this.cancelTransitions();
+    }
     this.phase = next;
     this.held.clear();
     this.firingActive = false;
+    this.dodgeSteerDir = 0;
     if (this.localSplit.active) {
       for (const s of this.localSplit.slots) {
         s.firingActive = false;
@@ -1878,18 +2215,19 @@ export class CityWorldEngine {
   }
 
   public toggleMap(): void {
+    if (this.dodge.active) return;
     if (this.phase === 'playing') this.setPhase('map');
     else if (this.phase === 'map') this.setPhase('playing');
   }
 
   public togglePhone(): void {
-    if (this.story.active) return;
+    if (this.story.active || this.dodge.active) return;
     if (this.phase === 'playing') this.setPhase('phone');
     else if (this.phase === 'phone') this.setPhase('playing');
   }
 
   public toggleBackpack(): void {
-    if (this.story.active) return;
+    if (this.story.active || this.dodge.active) return;
     if (this.phase === 'playing') this.setPhase('backpack');
     else if (this.phase === 'backpack') this.setPhase('playing');
   }
@@ -2476,24 +2814,55 @@ export class CityWorldEngine {
       return;
     }
     if (!this.activeInterior) return;
-    const ext = this.activeInterior.exteriorPos;
-    const kind = this.activeInterior.kind;
+    const exitedPortal = this.activeInterior;
+    const ext = exitedPortal.exteriorPos;
+    const kind = exitedPortal.kind;
     const exitOffsetZ = kind === 'gunshop' || kind === 'skins' || kind === 'dealership' ? -3.2 : 3.2;
+    const doorStepZ = kind === 'gunshop' || kind === 'skins' || kind === 'dealership' ? 1.1 : -1.1;
+    const useHyperDoorAnim =
+      this.qualityMode === 'hyper' && !this.story.active && !this.portalDoorTransition;
+
     this.player.inInterior = false;
     this.player.interiorCenterX = 0;
     this.player.interiorCenterZ = 0;
     this.player.interiorFloorY = 0;
     this.player.interiorHalfW = 11;
     this.player.interiorHalfD = 11;
-    this.player.x = ext.x;
-    this.player.y = ext.y;
-    this.player.z = ext.z + exitOffsetZ;
-    this.player.root.position.set(this.player.x, this.player.y, this.player.z);
-    this.cameraCtrl.snapTo(this.player.x, this.player.y, this.player.z, this.player.heading, false);
     this.activeInterior = null;
     this.interiors.setActiveInterior(null);
     this.phase = 'playing';
     this.sound.playDoorLatch();
+
+    if (useHyperDoorAnim) {
+      const exitHeading = exitOffsetZ >= 0 ? 0 : Math.PI;
+      this.player.x = ext.x;
+      this.player.y = ext.y;
+      this.player.z = ext.z + doorStepZ;
+      this.player.heading = exitHeading;
+      this.player.root.position.set(this.player.x, this.player.y, this.player.z);
+      this.player.root.rotation.y = exitHeading;
+      this.cameraCtrl.snapTo(this.player.x, this.player.y, this.player.z, exitHeading, false);
+      this.world.setPortalDoorTarget(exitedPortal.id, 1);
+      this.portalDoorTransition = {
+        mode: 'exit',
+        portal: exitedPortal,
+        elapsed: 0,
+        duration: 0.42,
+        startX: this.player.x,
+        startY: this.player.y,
+        startZ: this.player.z,
+        endX: ext.x,
+        endY: ext.y,
+        endZ: ext.z + exitOffsetZ,
+        heading: exitHeading,
+      };
+    } else {
+      this.player.x = ext.x;
+      this.player.y = ext.y;
+      this.player.z = ext.z + exitOffsetZ;
+      this.player.root.position.set(this.player.x, this.player.y, this.player.z);
+      this.cameraCtrl.snapTo(this.player.x, this.player.y, this.player.z, this.player.heading, false);
+    }
     this.pushHud();
   }
 
@@ -2555,6 +2924,7 @@ export class CityWorldEngine {
   }
 
   private handlePlayerDeath(): void {
+    this.cancelTransitions();
     this.held.clear();
     this.firingActive = false;
     if (this.activeVehicle) {
@@ -4826,10 +5196,12 @@ export class CityWorldEngine {
     this.world.updateLightsAndWater(
       this.simTime,
       this.weatherTime.isNight(),
-      this.weatherTime.weather === 'rain',
+      this.weatherTime.rainAmount > 0.25 || this.weatherTime.weather === 'rain',
       this.simTime,
       this.weatherTime.weather === 'snow',
-      this.weatherTime.snowAmount
+      this.weatherTime.snowAmount,
+      this.weatherTime.getSunDirection(this._sunDirTmp),
+      this.weatherTime.getSunColor(this._sunColTmp)
     );
     this.snowFootprints.update(
       dt,
@@ -5065,6 +5437,13 @@ export class CityWorldEngine {
     if (this.justPressed.has('Escape')) {
       this.togglePause();
     }
+    if (this.justPressed.has('KeyN')) {
+      this.toggleMute();
+    }
+    if (this.dodge.active) {
+      this.justPressed.clear();
+      return;
+    }
     if (this.justPressed.has('KeyM') && (this.phase === 'playing' || this.phase === 'map')) {
       this.toggleMap();
     }
@@ -5073,9 +5452,6 @@ export class CityWorldEngine {
     }
     if (this.justPressed.has('KeyB') && (this.phase === 'playing' || this.phase === 'backpack')) {
       this.toggleBackpack();
-    }
-    if (this.justPressed.has('KeyN')) {
-      this.toggleMute();
     }
     if (this.justPressed.has('KeyC') && this.phase === 'playing') {
       this.toggleFirstPerson();
@@ -5114,6 +5490,11 @@ export class CityWorldEngine {
     if (this.justPressed.has('Digit6')) this.weapons.selectWeapon('rpg');
     if (this.justPressed.has('Tab')) this.weapons.cycleWeapon();
 
+    if (this.vehicleDoorTransition || this.portalDoorTransition) {
+      this.justPressed.clear();
+      return;
+    }
+
     // Enter / Exit / Hijack ANY Vehicle [F] + Multiplayer Passenger Riding
     if (this.justPressed.has('KeyF') && !this.player.inInterior) {
       if (this.multiplayer.passenger.role === 'passenger') {
@@ -5130,59 +5511,132 @@ export class CityWorldEngine {
         this.sound.playDoorLatch();
         this.pushHud();
       } else if (this.activeVehicle) {
-        const exitedId = this.activeVehicle.id;
-        this.activeVehicle.occupiedByPlayer = false;
-        this.activeVehicle.rig.cabinGroup.visible = true;
-        const exitSideX = Math.cos(this.activeVehicle.heading) * (this.activeVehicle.rig.spec.width * 0.8 + 0.7);
-        const exitSideZ = -Math.sin(this.activeVehicle.heading) * (this.activeVehicle.rig.spec.width * 0.8 + 0.7);
-        this.player.x = this.activeVehicle.x + exitSideX;
-        this.player.z = this.activeVehicle.z + exitSideZ;
-        this.player.y = this.activeVehicle.y;
-        this.player.vx = 0;
-        this.player.vz = 0;
-        this.player.setRidingPose('none', 0, 0);
-        this.player.root.visible = !this.cameraCtrl.firstPerson;
-        this.multiplayer.notifyVehicleExited(exitedId, this.player.x, this.player.y, this.player.z);
+        const exitedVeh = this.activeVehicle;
+        const exitedId = exitedVeh.id;
+        exitedVeh.occupiedByPlayer = false;
+        exitedVeh.rig.cabinGroup.visible = true;
+        const exitSideX = Math.cos(exitedVeh.heading) * (exitedVeh.rig.spec.width * 0.8 + 0.7);
+        const exitSideZ = -Math.sin(exitedVeh.heading) * (exitedVeh.rig.spec.width * 0.8 + 0.7);
+        const targetExitX = exitedVeh.x + exitSideX;
+        const targetExitZ = exitedVeh.z + exitSideZ;
+        const isCarWithDoor =
+          exitedVeh.classId !== 'motorcycle' &&
+          !isBicycleClass(exitedVeh.classId) &&
+          exitedVeh.classId !== 'airplane';
+        const useHyperExit =
+          this.qualityMode === 'hyper' &&
+          !this.story.active &&
+          isCarWithDoor &&
+          Math.abs(exitedVeh.forwardSpeed) < 9.5;
+
         this.activeVehicle = null;
         this.clearAutoFlightWaypoint();
         this.sound.playDoorLatch();
+
+        if (useHyperExit) {
+          exitedVeh.targetDoorOpen = 1;
+          exitedVeh.suspensionBounce = 0.065;
+          const doorX = exitedVeh.x + Math.cos(exitedVeh.heading) * (exitedVeh.rig.spec.width * 0.48);
+          const doorZ = exitedVeh.z - Math.sin(exitedVeh.heading) * (exitedVeh.rig.spec.width * 0.48);
+          const outHeading = Math.atan2(targetExitX - doorX, targetExitZ - doorZ);
+          this.player.setTransitionPose(doorX, exitedVeh.y, doorZ, outHeading, 0);
+          this.player.root.visible = !this.cameraCtrl.firstPerson;
+          this.multiplayer.notifyVehicleExited(exitedId, targetExitX, exitedVeh.y, targetExitZ);
+          this.vehicleDoorTransition = {
+            mode: 'exit',
+            vehicle: exitedVeh,
+            elapsed: 0,
+            duration: 0.38,
+            startX: doorX,
+            startY: exitedVeh.y,
+            startZ: doorZ,
+            endX: targetExitX,
+            endY: exitedVeh.y,
+            endZ: targetExitZ,
+            heading: outHeading,
+          };
+        } else {
+          this.player.x = targetExitX;
+          this.player.z = targetExitZ;
+          this.player.y = exitedVeh.y;
+          this.player.vx = 0;
+          this.player.vz = 0;
+          this.player.setRidingPose('none', 0, 0);
+          this.player.root.visible = !this.cameraCtrl.firstPerson;
+          this.multiplayer.notifyVehicleExited(exitedId, this.player.x, this.player.y, this.player.z);
+        }
         this.pushHud();
       } else {
         const ctx = this.getInteractionContext();
+        const beginBoardVehicle = (veh: WorldVehicle, afterBoard?: () => void) => {
+          const isCarWithDoor =
+            veh.classId !== 'motorcycle' &&
+            !isBicycleClass(veh.classId) &&
+            veh.classId !== 'airplane';
+          const useHyperEnter =
+            this.qualityMode === 'hyper' &&
+            !this.story.active &&
+            isCarWithDoor &&
+            Math.abs(veh.forwardSpeed) < 7;
+
+          const finalize = () => {
+            this.activeVehicle = veh;
+            this.activeVehicle.occupiedByPlayer = true;
+            this.activeVehicle.targetDoorOpen = 0;
+            this.activeVehicle.suspensionBounce = -0.075;
+            const isOpenBike = veh.classId === 'motorcycle' || isBicycleClass(veh.classId);
+            this.player.root.visible = isOpenBike && !this.cameraCtrl.firstPerson;
+            this.sound.playDoorLatch();
+            if (veh.classId === 'police') {
+              this.wanted.setMinimumStars(1);
+            }
+            this.onBoardFlightVehicle(veh);
+            if (this.story.active) {
+              this.story.onPlayerBoardedVehicle(veh, this.getStoryCallbacks(), this.language);
+            }
+            afterBoard?.();
+            this.multiplayer.notifyVehicleEntered(veh, veh.rig.paintMat.color.getHex());
+          };
+
+          if (useHyperEnter) {
+            veh.targetDoorOpen = 1;
+            this.sound.playDoorLatch();
+            const doorX = veh.x - Math.cos(veh.heading) * (veh.rig.spec.width * 0.42);
+            const doorZ = veh.z + Math.sin(veh.heading) * (veh.rig.spec.width * 0.42);
+            const boardHeading = Math.atan2(doorX - this.player.x, doorZ - this.player.z);
+            this.vehicleDoorTransition = {
+              mode: 'enter',
+              vehicle: veh,
+              elapsed: 0,
+              duration: 0.4,
+              startX: this.player.x,
+              startY: this.player.y,
+              startZ: this.player.z,
+              endX: doorX,
+              endY: veh.y,
+              endZ: doorZ,
+              heading: Number.isFinite(boardHeading) ? boardHeading : veh.heading,
+              finalizeEnter: finalize,
+            };
+          } else {
+            finalize();
+          }
+        };
+
         if (ctx.nearRemoteVehicle) {
           this.multiplayer.requestBoardRemoteVehicle(ctx.nearRemoteVehicle);
           this.sound.playDoorLatch();
         } else if (ctx.nearVehicle) {
-          this.activeVehicle = ctx.nearVehicle;
-          this.activeVehicle.occupiedByPlayer = true;
-          const isOpenBike =
-            this.activeVehicle.classId === 'motorcycle' || isBicycleClass(this.activeVehicle.classId);
-          this.player.root.visible = isOpenBike && !this.cameraCtrl.firstPerson;
-          this.sound.playDoorLatch();
-          if (this.activeVehicle.classId === 'police') {
-            this.wanted.setMinimumStars(1);
-          }
-          this.onBoardFlightVehicle(this.activeVehicle);
-          if (this.story.active) {
-            this.story.onPlayerBoardedVehicle(this.activeVehicle, this.getStoryCallbacks(), this.language);
-          }
-          this.multiplayer.notifyVehicleEntered(
-            this.activeVehicle,
-            this.activeVehicle.rig.paintMat.color.getHex()
-          );
+          beginBoardVehicle(ctx.nearVehicle);
         } else if (ctx.nearPoliceUnit) {
           const snap = this.wanted.hijackPoliceCruiser(ctx.nearPoliceUnit);
           const hijacked = this.vehicleMgr.spawnHijackedVehicle('police', snap.x, snap.z, snap.heading, 0x0f172a);
           hijacked.headlightsOn = this.weatherTime.isNight();
-          this.activeVehicle = hijacked;
-          this.activeVehicle.occupiedByPlayer = true;
-          this.player.root.visible = false;
-          this.sound.playDoorLatch();
-          this.wanted.setMinimumStars(1);
-          this.multiplayer.notifyVehicleEntered(hijacked, hijacked.rig.paintMat.color.getHex());
+          beginBoardVehicle(hijacked, () => {
+            this.wanted.setMinimumStars(1);
+          });
         } else if (ctx.nearTrafficAgent) {
           const snap = this.traffic.hijackAgent(ctx.nearTrafficAgent);
-          // Eject the NPC driver out onto the street before taking control!
           this.pedestrians.spawnEjectedDriver(snap.x, snap.z, snap.heading);
           const hijacked = this.vehicleMgr.spawnHijackedVehicle(
             snap.classId,
@@ -5197,16 +5651,10 @@ export class CityWorldEngine {
           hijacked.rig.damage.rear = snap.damage.rear;
           hijacked.rig.damage.left = snap.damage.left;
           hijacked.rig.damage.right = snap.damage.right;
-          this.activeVehicle = hijacked;
-          this.activeVehicle.occupiedByPlayer = true;
-          const isOpenBike =
-            hijacked.classId === 'motorcycle' || isBicycleClass(hijacked.classId);
-          this.player.root.visible = isOpenBike && !this.cameraCtrl.firstPerson;
-          this.sound.playDoorLatch();
-          this.pedestrians.triggerPanicNear(snap.x, snap.z, 22);
-          this.wanted.setMinimumStars(1);
-          this.onBoardFlightVehicle(this.activeVehicle);
-          this.multiplayer.notifyVehicleEntered(hijacked, hijacked.rig.paintMat.color.getHex());
+          beginBoardVehicle(hijacked, () => {
+            this.pedestrians.triggerPanicNear(snap.x, snap.z, 22);
+            this.wanted.setMinimumStars(1);
+          });
         }
       }
     }
@@ -5301,47 +5749,36 @@ export class CityWorldEngine {
             this.bannerTimer = 3.5;
           }
         } else {
-          this.activeInterior = ctx.nearPortal;
-          this.interiors.setActiveInterior(ctx.nearPortal.id);
-          this.player.inInterior = true;
-          this.player.interiorCenterX = ctx.nearPortal.interiorCenter.x;
-          this.player.interiorCenterZ = ctx.nearPortal.interiorCenter.z;
-          this.player.interiorFloorY = ctx.nearPortal.interiorCenter.y;
-          const isHouse = ctx.nearPortal.kind === 'house';
-          const isPs5Lounge = ctx.nearPortal.kind === 'ps5_lounge';
-          const tier = ctx.nearPortal.houseSizeTier ?? 1;
-          this.player.interiorHalfW = isHouse
-            ? tier === 1
-              ? 8
-              : tier === 2
-                ? 10
-                : tier === 3
-                  ? 13
-                  : 16
-            : isPs5Lounge
-              ? 12
-              : 11;
-          this.player.interiorHalfD = isHouse ? (tier === 1 ? 8 : tier === 2 ? 10 : tier === 3 ? 12 : 14) : 11;
-          this.player.x = ctx.nearPortal.interiorCenter.x;
-          this.player.y = ctx.nearPortal.interiorCenter.y;
-          this.player.z = ctx.nearPortal.interiorCenter.z + (this.player.interiorHalfD - 3);
-          this.player.heading = Math.PI;
-          this.player.root.position.set(this.player.x, this.player.y, this.player.z);
-          this.player.root.rotation.y = this.player.heading;
-          this.cameraCtrl.snapTo(
-            this.player.x,
-            this.player.y,
-            this.player.z,
-            this.player.heading,
-            true,
-            {
-              centerX: this.player.interiorCenterX,
-              centerZ: this.player.interiorCenterZ,
-              halfW: this.player.interiorHalfW + 0.25,
-              halfD: this.player.interiorHalfD + 0.25,
-            }
-          );
-          this.sound.playDoorLatch();
+          const targetPortal = ctx.nearPortal;
+          if (this.qualityMode === 'hyper' && !this.story.active) {
+            const dirSign =
+              targetPortal.kind === 'gunshop' ||
+              targetPortal.kind === 'skins' ||
+              targetPortal.kind === 'dealership'
+                ? 1
+                : -1;
+            const doorTargetX = targetPortal.exteriorPos.x;
+            const doorTargetY = targetPortal.exteriorPos.y;
+            const doorTargetZ = targetPortal.exteriorPos.z + dirSign * 2.1;
+            const walkHeading = Math.atan2(doorTargetX - this.player.x, doorTargetZ - this.player.z);
+            this.world.setPortalDoorTarget(targetPortal.id, 1);
+            this.sound.playDoorLatch();
+            this.portalDoorTransition = {
+              mode: 'enter',
+              portal: targetPortal,
+              elapsed: 0,
+              duration: 0.48,
+              startX: this.player.x,
+              startY: this.player.y,
+              startZ: this.player.z,
+              endX: doorTargetX,
+              endY: doorTargetY,
+              endZ: doorTargetZ,
+              heading: Number.isFinite(walkHeading) ? walkHeading : Math.PI,
+            };
+          } else {
+            this.enterPortalImmediate(targetPortal);
+          }
         }
       } else if (ctx.nearPs5Station !== null) {
         this.startPs5Session();
@@ -5385,17 +5822,70 @@ export class CityWorldEngine {
       this.world.updateLightsAndWater(
         this.simTime,
         this.weatherTime.isNight(),
-        this.weatherTime.weather === 'rain',
+        this.weatherTime.rainAmount > 0.25 || this.weatherTime.weather === 'rain',
         this.simTime,
         this.weatherTime.weather === 'snow',
-        this.weatherTime.snowAmount
+        this.weatherTime.snowAmount,
+        this.weatherTime.getSunDirection(this._sunDirTmp),
+        this.weatherTime.getSunColor(this._sunColTmp)
       );
+      this.world.updatePortalDoors(dt);
       this.world.updateStreaming(0, 0, this.streamRadius);
       this.fpRig.root.visible = false;
       this.traffic.update(dt, this.simTime, this.weatherTime.isNight(), 0, 0, 0, false, this.trafficCullDist, () => {});
       this.cameraCtrl.updateTitleOrbit(this.camera, this.simTime);
     } else if (this.phase === 'playing') {
-      if (this.localSplit.active) {
+      if (this.dodge.active) {
+        const keySteer =
+          (this.held.has('ArrowRight') || this.held.has('KeyD') ? 1 : 0) -
+          (this.held.has('ArrowLeft') || this.held.has('KeyA') ? 1 : 0);
+        const steer = this.dodgeSteerDir !== 0 ? this.dodgeSteerDir : keySteer;
+        const wasCrashed = this.dodge.crashed;
+        this.dodge.update(dt, steer, this.camera, {
+          onAwardRewardCash: (amount) => {
+            this.money += amount;
+            this.persistDodgeProgress();
+            this.pushHud();
+          },
+          onPlayRewardChime: () => this.sound.playMissionCue('success'),
+          onPlaySpeedUpCue: () => this.sound.playMissionCue('step'),
+          onPlayCrash: (wx, wy, wz) => {
+            this.sound.playImpact(1.0);
+            this.explosions.triggerDustBurst(wx, wy, wz);
+            this.persistDodgeProgress();
+          },
+          onBestTimeUpdated: (bestSec) => {
+            this.dodgeBestTimeSec = Math.max(this.dodgeBestTimeSec, bestSec);
+            this.persistDodgeProgress();
+          },
+        });
+        this.weatherTime.update(dt, this.dodge.focusX, this.dodge.focusZ, false, false);
+        this.world.updateLightsAndWater(
+          this.simTime,
+          this.weatherTime.isNight(),
+          this.weatherTime.rainAmount > 0.25 || this.weatherTime.weather === 'rain',
+          this.simTime,
+          this.weatherTime.weather === 'snow',
+          this.weatherTime.snowAmount,
+          this.weatherTime.getSunDirection(this._sunDirTmp),
+          this.weatherTime.getSunColor(this._sunColTmp)
+        );
+        this.explosions.update(dt);
+        this.sound.updateContinuous({
+          dt,
+          inVehicle: !this.dodge.crashed,
+          vehicleClass: 'sports',
+          speedRatio: this.dodge.crashed ? 0 : Math.min(1, this.dodge.currentSpeedKmh / 160),
+          drifting: Math.abs(steer) > 0.4,
+          weather: this.weatherTime.weather,
+          policeActive: false,
+          nearestPoliceDist: 9999,
+          paused: this.dodge.crashed,
+        });
+        if (!wasCrashed && this.dodge.crashed) {
+          this.pushHud();
+        }
+      } else if (this.localSplit.active) {
         this.tickLocalSplitScreen(dt, rawDt);
       } else {
         this.manualOrbitTimer = Math.max(0, this.manualOrbitTimer - dt);
@@ -5442,11 +5932,78 @@ export class CityWorldEngine {
         this.handleWeaponFire();
       }
 
-      const dialogueFreeze =
-        this.story.isDialogueOpen() || this.story.zombiePhoneModalOpen || this.story.zombieExtractedModal;
+        const dialogueFreeze =
+          this.story.isDialogueOpen() ||
+          this.story.zombiePhoneModalOpen ||
+          this.story.zombieExtractedModal ||
+          Boolean(this.vehicleDoorTransition) ||
+          Boolean(this.portalDoorTransition);
 
-      // 1. Update Player or Active Vehicle
-      if (this.activeVehicle) {
+      // 1. Update Player or Active Vehicle (or Hyper Door/Boarding Transitions)
+      if (this.vehicleDoorTransition) {
+        const tr = this.vehicleDoorTransition;
+        tr.elapsed += dt;
+        const p = Math.min(1, tr.elapsed / tr.duration);
+        const smooth = p * p * (3 - 2 * p);
+        const px = THREE.MathUtils.lerp(tr.startX, tr.endX, smooth);
+        const py = THREE.MathUtils.lerp(tr.startY, tr.endY, smooth);
+        const pz = THREE.MathUtils.lerp(tr.startZ, tr.endZ, smooth);
+        this.player.setTransitionPose(px, py, pz, tr.heading, p * Math.PI * 2.4);
+        this.player.root.visible = !this.cameraCtrl.firstPerson;
+        this.vehicleMgr.update(
+          dt,
+          null,
+          { throttle: 0, steer: 0, handbrake: false, climb: 0 },
+          this.world.colliders,
+          this.weatherTime.weather,
+          this.weatherTime.isNight(),
+          () => {},
+          (v) => this.handleVehicleDestroyed(v, false),
+          undefined,
+          this.player.x,
+          this.player.z
+        );
+        if (p >= 1) {
+          this.vehicleDoorTransition = null;
+          if (tr.mode === 'enter') {
+            tr.finalizeEnter?.();
+          } else {
+            tr.vehicle.targetDoorOpen = 0;
+            this.player.setRidingPose('none', 0, 0);
+          }
+        }
+      } else if (this.portalDoorTransition) {
+        const ptr = this.portalDoorTransition;
+        ptr.elapsed += dt;
+        const p = Math.min(1, ptr.elapsed / ptr.duration);
+        const smooth = p * p * (3 - 2 * p);
+        const px = THREE.MathUtils.lerp(ptr.startX, ptr.endX, smooth);
+        const py = THREE.MathUtils.lerp(ptr.startY, ptr.endY, smooth);
+        const pz = THREE.MathUtils.lerp(ptr.startZ, ptr.endZ, smooth);
+        this.player.setTransitionPose(px, py, pz, ptr.heading, p * Math.PI * 2.8);
+        this.player.root.visible = !this.cameraCtrl.firstPerson;
+        this.vehicleMgr.update(
+          dt,
+          null,
+          { throttle: 0, steer: 0, handbrake: false, climb: 0 },
+          this.world.colliders,
+          this.weatherTime.weather,
+          this.weatherTime.isNight(),
+          () => {},
+          (v) => this.handleVehicleDestroyed(v, false),
+          undefined,
+          this.player.x,
+          this.player.z
+        );
+        if (p >= 1) {
+          this.portalDoorTransition = null;
+          this.player.setRidingPose('none', 0, 0);
+          this.world.setPortalDoorTarget(ptr.portal.id, 0);
+          if (ptr.mode === 'enter') {
+            this.enterPortalImmediate(ptr.portal);
+          }
+        }
+      } else if (this.activeVehicle) {
         const kbThrottle =
           (this.held.has('KeyW') || this.held.has('ArrowUp') ? 1 : 0) -
           (this.held.has('KeyS') || this.held.has('ArrowDown') ? 1 : 0);
@@ -5665,11 +6222,14 @@ export class CityWorldEngine {
       this.world.updateLightsAndWater(
         this.simTime,
         this.weatherTime.isNight(),
-        this.weatherTime.weather === 'rain',
+        this.weatherTime.rainAmount > 0.25 || this.weatherTime.weather === 'rain',
         this.simTime,
         this.weatherTime.weather === 'snow',
-        this.weatherTime.snowAmount
+        this.weatherTime.snowAmount,
+        this.weatherTime.getSunDirection(this._sunDirTmp),
+        this.weatherTime.getSunColor(this._sunColTmp)
       );
+      this.world.updatePortalDoors(dt);
       this.snowFootprints.update(
         dt,
         {
@@ -6017,6 +6577,19 @@ export class CityWorldEngine {
         });
       }
     } else {
+      if (this.phase === 'paused') {
+        this.weatherTime.updateVisualTransitions(dt);
+        this.world.updateLightsAndWater(
+          this.simTime,
+          this.weatherTime.isNight(),
+          this.weatherTime.rainAmount > 0.25 || this.weatherTime.weather === 'rain',
+          this.simTime,
+          this.weatherTime.weather === 'snow',
+          this.weatherTime.snowAmount,
+          this.weatherTime.getSunDirection(this._sunDirTmp),
+          this.weatherTime.getSunColor(this._sunColTmp)
+        );
+      }
       this.sound.updateContinuous({
         dt,
         inVehicle: false,
@@ -6040,6 +6613,19 @@ export class CityWorldEngine {
 
     if (this.localSplit.active && this.phase !== 'title') {
       this.renderSplitScreenViewports();
+    } else if (
+      this.qualityMode === 'hyper' &&
+      this.hyperSettings.reflectionsEnabled &&
+      !this.isSoftwareGl &&
+      this.composer
+    ) {
+      this.ensureHyperEnv(false);
+      if (this.bloomPass) {
+        const resFactor = 0.7 + 0.3 * THREE.MathUtils.clamp((this.hyperSettings.resolutionScale - 0.35) / 0.65, 0, 1);
+        this.bloomPass.strength = (this.weatherTime.isNight() ? 0.38 : 0.22) * resFactor;
+      }
+      this.renderer.setScissorTest(false);
+      this.composer.render();
     } else {
       this.renderer.setScissorTest(false);
       this.renderer.render(this.scene, this.camera);
@@ -6356,6 +6942,7 @@ export class CityWorldEngine {
       ownedHouses: Array.from(splitSlot ? splitSlot.ownedHouses : this.ownedHouses),
       activeSkin: modalPlayer.activeSkin,
       qualityMode: this.qualityMode,
+      hyperSettings: { ...this.hyperSettings },
       interactionPrompt: splitSlot ? splitSlot.interactionPrompt : ctx.prompt,
       activeMission: activeMissionObj,
       missionBanner: this.missionBanner,
@@ -6374,6 +6961,7 @@ export class CityWorldEngine {
       multiplayer: this.multiplayer.getHudState(),
       localSplit: this.localSplit.getHudState(this.language, this.wanted.stars, this.activeSplitSlotForModal),
       story: this.story.getHudState(this.language),
+      dodge: this.dodge.getHudState(),
       wastedFailedMission: this.wastedFailedMissionName,
     });
   }
@@ -6384,6 +6972,7 @@ export class CityWorldEngine {
     clearTimeout(this.frameId);
     this.unbindEvents();
     this.localSplit.stopSession();
+    this.dodge.stop();
     this.multiplayer.dispose();
     this.sound.dispose();
     this.player.dispose();
@@ -6403,6 +6992,18 @@ export class CityWorldEngine {
     this.interiors.dispose();
     this.textures.dispose();
     this.envTexture?.dispose();
+    this.hyperEnvTexture?.dispose();
+    this.hyperSkyMat?.dispose();
+    this.hyperGroundMat?.dispose();
+    this.hyperSunMat?.dispose();
+    if (this.hyperEnvScene) {
+      this.hyperEnvScene.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          (obj as THREE.Mesh).geometry.dispose();
+        }
+      });
+    }
+    this.composer?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

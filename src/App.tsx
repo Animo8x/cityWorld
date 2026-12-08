@@ -22,6 +22,7 @@ import { TitleScreen } from './components/TitleScreen';
 import { WorldMapModal } from './components/WorldMapModal';
 import { PlayStation5Modal } from './components/PlayStation5Modal';
 import { SplitScreenHUD } from './components/SplitScreenHUD';
+import { HighwayDodgeOverlay } from './components/HighwayDodgeOverlay';
 
 const BUTTON_SCALE_STORAGE_KEY = 'cityworld_button_scale_v1';
 const BUTTON_OPACITY_STORAGE_KEY = 'cityworld_button_opacity_v1';
@@ -126,7 +127,7 @@ export default function App() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'CityWorld-v20.html';
+        a.download = 'CityWorld-v25.html';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -145,7 +146,7 @@ export default function App() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'CityWorld-v20.html';
+        a.download = 'CityWorld-v25.html';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -158,7 +159,7 @@ export default function App() {
 
     const a = document.createElement('a');
     a.href = downloadUrl;
-    a.download = 'CityWorld-v20.html';
+    a.download = 'CityWorld-v25.html';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -230,6 +231,7 @@ export default function App() {
             language={hud.language}
             story1Completed={hud.story.completed}
             zombieCooldownUntil={hud.story.zombieCooldownUntil}
+            dodgeBestTimeSec={hud.dodge.bestTimeSec}
             onSelectStory={(storyId) => {
               const started = engineRef.current?.startStoryMode(storyId);
               if (started) setShowStorySelect(false);
@@ -239,7 +241,7 @@ export default function App() {
         </>
       )}
 
-      {hud && hud.phase !== 'title' && !hud.localSplit.active && (
+      {hud && hud.phase !== 'title' && !hud.localSplit.active && !hud.dodge.active && (
         <GameHUD
           hud={hud}
           touchEnabled={touchEnabled}
@@ -279,8 +281,24 @@ export default function App() {
         />
       )}
 
+      {hud?.phase === 'playing' && hud.dodge.active && (
+        <HighwayDodgeOverlay
+          hud={hud}
+          buttonScale={buttonScale}
+          buttonOpacity={buttonOpacity}
+          onSteer={(dir) => engineRef.current?.setDodgeSteer(dir)}
+          onPause={() => engineRef.current?.togglePause()}
+          onRetry={() => engineRef.current?.retryDodgeMode()}
+          onBackToModes={() => {
+            engineRef.current?.exitDodgeToMenu();
+            setShowStorySelect(true);
+          }}
+        />
+      )}
+
       {hud?.phase === 'playing' &&
         !hud.localSplit.active &&
+        !hud.dodge.active &&
         touchEnabled &&
         !hud.story.dialogue &&
         !hud.story.justFinishedModal &&
@@ -342,6 +360,7 @@ export default function App() {
           onCycleWeather={() => engineRef.current?.cycleWeather()}
           onAdvanceTime={() => engineRef.current?.advanceTimePreset()}
           onSetQualityMode={(mode) => engineRef.current?.setQualityMode(mode)}
+          onSetHyperSettings={(patch) => engineRef.current?.setHyperQualitySettings(patch)}
           onSetLanguage={(lang) => engineRef.current?.setLanguage(lang)}
           onRedeemCode={(code) =>
             engineRef.current?.redeemSecretCode(code) ?? { ok: false, message: 'Game loading...' }
@@ -353,6 +372,10 @@ export default function App() {
           onSaveGame={() => engineRef.current?.saveSinglePlayerProgress(true) ?? false}
           onResetSave={() => engineRef.current?.resetSinglePlayerProgress()}
           onExitStory={() => engineRef.current?.exitStoryToMenu()}
+          onExitDodge={() => {
+            engineRef.current?.exitDodgeToMenu();
+            setShowStorySelect(true);
+          }}
         />
       )}
 

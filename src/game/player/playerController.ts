@@ -580,6 +580,25 @@ export class PlayerController {
     this.root.rotation.y = this.heading;
   }
 
+  public setTransitionPose(x: number, y: number, z: number, heading: number, stridePhase: number): void {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+    this.vx = 0;
+    this.vy = 0;
+    this.vz = 0;
+    this.heading = heading;
+    const s = Math.sin(stridePhase) * 0.55;
+    this.leftLegPivot.rotation.x = s;
+    this.rightLegPivot.rotation.x = -s;
+    this.leftArmPivot.rotation.x = -s * 0.8;
+    this.rightArmPivot.rotation.x = s * 0.8;
+    this.torsoPivot.rotation.x = 0.08;
+    this.torsoPivot.position.y = 0.88 + Math.abs(Math.cos(stridePhase)) * 0.04;
+    this.root.position.set(x, y, z);
+    this.root.rotation.y = heading;
+  }
+
   public dispose(): void {
     this.disposables.forEach((d) => d.dispose());
   }

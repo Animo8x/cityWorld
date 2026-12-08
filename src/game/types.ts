@@ -241,7 +241,15 @@ export interface ColliderBox {
 
 export type WeaponId = 'fists' | 'pistol' | 'smg' | 'shotgun' | 'rifle' | 'rpg';
 
-export type QualityMode = 'very_low' | 'low' | 'medium' | 'high' | 'ultra';
+export type QualityMode = 'very_low' | 'low' | 'medium' | 'high' | 'ultra' | 'hyper';
+
+export type HyperShadowTier = 'off' | 'medium' | 'high' | '4k';
+
+export interface HyperQualitySettings {
+  resolutionScale: number; // 0.35..1.0 (1.0 = full 4K flagship)
+  shadowTier: HyperShadowTier;
+  reflectionsEnabled: boolean;
+}
 
 export type NetworkQualityMode = 'low' | 'medium' | 'high';
 export type ServerRegionId = 'auto' | 'me_eu' | 'us_east' | 'asia';
@@ -288,7 +296,24 @@ export interface MultiplayerHudState {
   };
 }
 
-export type StoryId = 'bank_heist' | 'zombie_8095';
+export type StoryId = 'bank_heist' | 'zombie_8095' | 'car_dodge';
+
+export interface DodgeHudState {
+  active: boolean;
+  crashed: boolean;
+  elapsedSec: number;
+  speedKmh: number;
+  topSpeedKmh: number;
+  speedTier: number;
+  speedAlertTimer: number;
+  rewardCountdownSec: number;
+  rewardProgress: number;
+  earnedMoney: number;
+  rewardAlertTimer: number;
+  bestTimeSec: number;
+  prevBestTimeSec: number;
+  isNewRecord: boolean;
+}
 
 export type StoryStage =
   | 'idle'
@@ -466,6 +491,7 @@ export interface HudSnapshot {
   muted: boolean;
   fps: number;
   qualityMode: QualityMode;
+  hyperSettings: HyperQualitySettings;
   devUnlocked: boolean;
   completedMissionIds: string[];
   hasSavedGame: boolean;
@@ -473,5 +499,6 @@ export interface HudSnapshot {
   multiplayer: MultiplayerHudState;
   localSplit: LocalSplitHudState;
   story: StoryHudState;
+  dodge: DodgeHudState;
   wastedFailedMission: string | null;
 }

@@ -43,6 +43,10 @@ export interface WorldVehicle {
   robotWalkPhase: number;
   robotRecoil: number;
   crashCooldown: number;
+  doorOpenAmount: number;
+  targetDoorOpen: number;
+  suspensionBounce: number;
+  wiperPhase: number;
 }
 
 export interface CollidableVehicle {
@@ -508,6 +512,7 @@ export class VehicleManager {
   private _color = new THREE.Color();
   private _driverMap = new Map<WorldVehicle, ExtraDriverEntry>();
   private _driverList: ExtraDriverEntry[] = [];
+  private hyperMode = false;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -595,9 +600,21 @@ export class VehicleManager {
       robotWalkPhase: 0,
       robotRecoil: 0,
       crashCooldown: 0,
+      doorOpenAmount: 0,
+      targetDoorOpen: 0,
+      suspensionBounce: 0,
+      wiperPhase: 0,
     };
+    rig.setHyperVisuals?.(this.hyperMode);
     this.vehicles.push(v);
     return v;
+  }
+
+  public setHyperMode(enabled: boolean): void {
+    this.hyperMode = enabled;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      this.vehicles[i].rig.setHyperVisuals?.(enabled);
+    }
   }
 
   public spawnHijackedVehicle(
@@ -1014,14 +1031,21 @@ export class VehicleManager {
             v.pitch = THREE.MathUtils.damp(v.pitch, targetPlanePitch, 6, dt);
             v.roll = THREE.MathUtils.damp(v.roll, targetPlaneRoll, 6, dt);
           } else {
-            const targetPitch = -drvInput.throttle * 0.045 + (v.braking ? 0.055 : 0);
+            const pitchScale = this.hyperMode ? 1.45 : 1.0;
+            const rollScale = this.hyperMode ? 1.35 : 1.0;
+            const targetPitch = (-drvInput.throttle * 0.045 + (v.braking ? 0.055 : 0)) * pitchScale;
             const leanFactor = isBike || v.classId === 'motorcycle' ? -0.35 : -0.14;
-            const targetRoll = v.steerAngle * Math.min(1, Math.abs(fSpeed) / 14) * leanFactor;
+            const targetRoll = v.steerAngle * Math.min(1, Math.abs(fSpeed) / 14) * leanFactor * rollScale;
             v.pitch = THREE.MathUtils.damp(v.pitch, targetPitch, 9, dt);
             v.roll = THREE.MathUtils.damp(v.roll, targetRoll, 9, dt);
           }
 
-          if (v.drifting && Math.random() < 0.55) {
+          if (this.hyperMode && !isBike && !canFlyMode && drvInput.throttle > 0.8 && Math.abs(fSpeed) > 2 && Math.abs(fSpeed) < 9.5 && Math.random() < 0.38) {
+            const rearX = v.x - newFwdX * (spec.length * 0.34);
+            const rearZ = v.z - newFwdZ * (spec.length * 0.34);
+            this.emitSmoke(rearX, v.y, rearZ, false);
+          }
+          if (v.drifting && Math.random() < (this.hyperMode ? 0.78 : 0.55)) {
             const rearX = v.x - newFwdX * (spec.length * 0.34);
             const rearZ = v.z - newFwdZ * (spec.length * 0.34);
             this.emitSmoke(rearX, v.y, rearZ, false);
@@ -1036,6 +1060,32 @@ export class VehicleManager {
           v.roll = THREE.MathUtils.damp(v.roll, 0, 8, dt);
         }
         v.drifting = false;
+      }
+
+      // Hyper wiper & suspension animations
+
+      if (v.rig.setWiperAngle) {
+        if (this.hyperMode && weather === 'rain' && isDriven && !v.exploded && !isBike) {
+          v.wiperPhase += dt * 4.4;
+          v.rig.setWiperAngle(Math.max(0, Math.sin(v.wiperPhase)) * 0.65);
+        } else if (v.wiperPhase !== 0) {
+          v.wiperPhase = 0;
+          v.rig.setWiperAngle(0);
+        }
+      }
+
+      if (Math.abs(v.suspensionBounce) > 0.001) {
+        v.suspensionBounce = THREE.MathUtils.damp(v.suspensionBounce, 0, 11, dt);
+      }
+
+      if (this.hyperMode && !isBike && !v.exploded && !inRobotWalkMode) {
+        const roadWave = isDriven
+          ? Math.sin(v.pedalPhase * 1.9) * Math.min(0.042, Math.abs(v.forwardSpeed) * 0.0014)
+          : 0;
+        const idlePulse = isDriven && Math.abs(v.forwardSpeed) < 1.2 ? Math.sin(this.signalTimer * 36) * 0.0045 : 0;
+        v.rig.bodyGroup.position.y = v.suspensionBounce + roadWave + idlePulse;
+      } else if (v.rig.bodyGroup.position.y !== 0) {
+        v.rig.bodyGroup.position.y = v.suspensionBounce;
       }
 
       // Spin airplane propeller
@@ -1059,6 +1109,9 @@ export class VehicleManager {
         Math.abs(v.vy) < 0.01 &&
         Math.abs(v.pitch) < 0.005 &&
         Math.abs(v.roll) < 0.005 &&
+        v.doorOpenAmount < 0.01 &&
+        v.targetDoorOpen < 0.01 &&
+        Math.abs(v.suspensionBounce) < 0.003 &&
         (!isFlyingCar || Math.abs(v.wingProgress - (v.wingsDeployed ? 1 : 0)) < 0.005) &&
         (!isRobotCar || (Math.abs(v.robotProgress - (v.robotTransformed ? 1 : 0)) < 0.005 && v.robotRecoil < 0.01));
 

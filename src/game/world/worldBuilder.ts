@@ -28,7 +28,12 @@ export interface WorldBuildResult {
   trafficLights: TrafficLightNode[];
   streetLampBulbsMat: THREE.MeshStandardMaterial;
   skyscraperGlassMat: THREE.MeshStandardMaterial;
-  waterUniforms: { uTime: { value: number } };
+  waterUniforms: {
+    uTime: { value: number };
+    uSunDir: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+    uHyper: { value: number };
+  };
   radarDish: THREE.Object3D;
   roadMaterials: THREE.MeshStandardMaterial[];
   updateStreaming: (
@@ -43,8 +48,13 @@ export interface WorldBuildResult {
     isRaining: boolean,
     simTime: number,
     isSnowing?: boolean,
-    snowAmount?: number
+    snowAmount?: number,
+    sunDir?: THREE.Vector3,
+    sunColor?: THREE.Color
   ) => void;
+  setHyperRealism: (enabled: boolean) => void;
+  setPortalDoorTarget: (portalId: string, openTarget: number) => void;
+  updatePortalDoors: (dt: number) => void;
   syncOwnedHouseSigns: (ownedHouses: Set<string>) => void;
   dispose: () => void;
 }
@@ -165,8 +175,13 @@ export function buildCityWorld(
   scene.add(terrainMesh);
   disposables.push(terrainGeo, terrainMat);
 
-  // 2. Animated Ocean Surface (covers Southern Ocean + Eastern Strait around Auroria)
-  const waterUniforms = { uTime: { value: 0 } };
+  // 2. Animated Ocean Surface with Real-Time Sunlight Specular & Fresnel Sky Reflections
+  const waterUniforms = {
+    uTime: { value: 0 },
+    uSunDir: { value: new THREE.Vector3(0.45, 0.78, 0.42).normalize() },
+    uSunColor: { value: new THREE.Color(0xfff5e4) },
+    uHyper: { value: 0 },
+  };
   const waterGeo = new THREE.PlaneGeometry(3400, 2600, isMobile ? 42 : 54, isMobile ? 32 : 42);
   waterGeo.rotateX(-Math.PI / 2);
   const waterMat = new THREE.MeshStandardMaterial({
@@ -178,12 +193,34 @@ export function buildCityWorld(
   });
   waterMat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = waterUniforms.uTime;
+    shader.uniforms.uSunDir = waterUniforms.uSunDir;
+    shader.uniforms.uSunColor = waterUniforms.uSunColor;
+    shader.uniforms.uHyper = waterUniforms.uHyper;
     shader.vertexShader =
-      `uniform float uTime;\n` +
+      `uniform float uTime;\nvarying vec3 vWaterWorldPos;\n` +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         transformed.y += sin(position.x * 0.05 + uTime * 1.4) * 0.16 + cos(position.z * 0.06 + uTime * 1.1) * 0.14;`
+         transformed.y += sin(position.x * 0.05 + uTime * 1.4) * 0.16 + cos(position.z * 0.06 + uTime * 1.1) * 0.14;
+         vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+    shader.fragmentShader =
+      `uniform float uTime;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform float uHyper;\nvarying vec3 vWaterWorldPos;\n` +
+      shader.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        `if (uHyper > 0.5) {
+           vec3 waterV = normalize(cameraPosition - vWaterWorldPos);
+           float wx = cos(vWaterWorldPos.x * 0.24 + uTime * 2.1) * 0.15 + sin(vWaterWorldPos.z * 0.19 + uTime * 1.7) * 0.12;
+           float wz = cos(vWaterWorldPos.z * 0.27 - uTime * 1.6) * 0.15 + sin(vWaterWorldPos.x * 0.16 - uTime * 1.9) * 0.11;
+           vec3 waveN = normalize(vec3(wx, 1.0, wz));
+           float fresnel = pow(1.0 - max(dot(waterV, waveN), 0.0), 3.2);
+           vec3 sunL = normalize(uSunDir);
+           vec3 halfV = normalize(sunL + waterV);
+           float sunGlint = pow(max(dot(waveN, halfV), 0.0), 108.0) * 1.95;
+           float sunPath = pow(max(dot(waveN, halfV), 0.0), 22.0) * 0.3;
+           gl_FragColor.rgb += uSunColor * (sunGlint + sunPath) + vec3(0.36, 0.58, 0.78) * fresnel * 0.44;
+         }
+         #include <dithering_fragment>`
       );
   };
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
@@ -493,6 +530,40 @@ export function buildCityWorld(
   });
   disposables.push(marketSignMat, marketBodyMat, marketAwningMat);
 
+  // Articulated Exterior Portal Doors (Glass sliding doors on Shops/PS5 + Hinged doors on Houses)
+  const portalDoorPivots = new Set<THREE.Object3D>();
+  const portalDoors = new Map<
+    string,
+    {
+      kind: 'swing' | 'slide';
+      doorA: THREE.Object3D;
+      doorB?: THREE.Object3D;
+      dirZ: number;
+      baseX_A: number;
+      baseX_B?: number;
+      openAmount: number;
+      targetOpen: number;
+    }
+  >();
+  const glassDoorMat = new THREE.MeshStandardMaterial({
+    color: 0x7dd3fc,
+    roughness: 0.06,
+    metalness: 0.82,
+    transparent: true,
+    opacity: 0.74,
+  });
+  const doorFrameMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.35,
+    metalness: 0.8,
+  });
+  const brassHandleMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.2,
+    metalness: 0.92,
+  });
+  disposables.push(glassDoorMat, doorFrameMat, brassHandleMat);
+
   INTERIOR_PORTALS.filter((p) => p.kind === 'supermarket').forEach((p) => {
     const mx = p.exteriorPos.x;
     const mz = p.exteriorPos.z - 6.5;
@@ -507,13 +578,32 @@ export function buildCityWorld(
     const glassFront = new THREE.Mesh(new THREE.BoxGeometry(11.6, 3.2, 0.25), nightWindowMat);
     glassFront.position.set(mx, my + 1.8, mz + 5.05);
 
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.9, 0.24), doorFrameMat);
+    doorFrame.position.set(mx, my + 1.45, mz + 5.14);
+    const slidingL = new THREE.Mesh(new THREE.BoxGeometry(1.18, 2.65, 0.1), glassDoorMat);
+    slidingL.position.set(mx - 0.62, my + 1.35, mz + 5.22);
+    const slidingR = new THREE.Mesh(new THREE.BoxGeometry(1.18, 2.65, 0.1), glassDoorMat);
+    slidingR.position.set(mx + 0.62, my + 1.35, mz + 5.22);
+    portalDoorPivots.add(slidingL);
+    portalDoorPivots.add(slidingR);
+    portalDoors.set(p.id, {
+      kind: 'slide',
+      doorA: slidingL,
+      doorB: slidingR,
+      dirZ: 1,
+      baseX_A: mx - 0.62,
+      baseX_B: mx + 0.62,
+      openAmount: 0,
+      targetOpen: 0,
+    });
+
     const awning = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.85, 2.2), marketAwningMat);
     awning.position.set(mx, my + 4.3, mz + 5.6);
 
     const signBoard = new THREE.Mesh(new THREE.BoxGeometry(11, 2.4, 0.35), marketSignMat);
     signBoard.position.set(mx, my + 6.4, mz + 5.05);
 
-    chunk.add(store, glassFront, awning, signBoard);
+    chunk.add(store, glassFront, doorFrame, slidingL, slidingR, awning, signBoard);
     addBoxCollider(mx, mz, 14, 10, my + 7);
   });
 
@@ -569,6 +659,25 @@ export function buildCityWorld(
     const glassFront = new THREE.Mesh(new THREE.BoxGeometry(width - 2.0, 3.9, 0.28), nightWindowMat);
     glassFront.position.set(sx, sy + 2.1, sz + dirZ * (depth / 2 + 0.06));
 
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(2.9, 3.1, 0.24), doorFrameMat);
+    doorFrame.position.set(sx, sy + 1.55, sz + dirZ * (depth / 2 + 0.14));
+    const slidingL = new THREE.Mesh(new THREE.BoxGeometry(1.22, 2.85, 0.1), glassDoorMat);
+    slidingL.position.set(sx - 0.64, sy + 1.45, sz + dirZ * (depth / 2 + 0.22));
+    const slidingR = new THREE.Mesh(new THREE.BoxGeometry(1.22, 2.85, 0.1), glassDoorMat);
+    slidingR.position.set(sx + 0.64, sy + 1.45, sz + dirZ * (depth / 2 + 0.22));
+    portalDoorPivots.add(slidingL);
+    portalDoorPivots.add(slidingR);
+    portalDoors.set(p.id, {
+      kind: 'slide',
+      doorA: slidingL,
+      doorB: slidingR,
+      dirZ,
+      baseX_A: sx - 0.64,
+      baseX_B: sx + 0.64,
+      openAmount: 0,
+      targetOpen: 0,
+    });
+
     const awning = new THREE.Mesh(new THREE.BoxGeometry(width + 0.8, 0.85, 2.5), awnMat);
     awning.position.set(sx, sy + 4.75, sz + dirZ * (depth / 2 + 0.8));
 
@@ -576,7 +685,7 @@ export function buildCityWorld(
     signBoard.position.set(sx, sy + 7.2, sz + dirZ * (depth / 2 + 0.06));
     if (dirZ < 0) signBoard.rotation.y = Math.PI;
 
-    chunk.add(store, glassFront, awning, signBoard);
+    chunk.add(store, glassFront, doorFrame, slidingL, slidingR, awning, signBoard);
     addBoxCollider(sx, sz, width, depth, sy + 8.0);
 
     // Tall Dealership Pylon Totem + Outdoor Display Cars on Illuminated Pads
@@ -667,13 +776,32 @@ export function buildCityWorld(
     const glassFront = new THREE.Mesh(new THREE.BoxGeometry(width - 3.2, 3.9, 0.28), nightWindowMat);
     glassFront.position.set(sx, sy + 2.1, sz + depth / 2 + 0.08);
 
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(2.9, 3.1, 0.24), doorFrameMat);
+    doorFrame.position.set(sx, sy + 1.55, sz + depth / 2 + 0.16);
+    const slidingL = new THREE.Mesh(new THREE.BoxGeometry(1.22, 2.85, 0.1), glassDoorMat);
+    slidingL.position.set(sx - 0.64, sy + 1.45, sz + depth / 2 + 0.24);
+    const slidingR = new THREE.Mesh(new THREE.BoxGeometry(1.22, 2.85, 0.1), glassDoorMat);
+    slidingR.position.set(sx + 0.64, sy + 1.45, sz + depth / 2 + 0.24);
+    portalDoorPivots.add(slidingL);
+    portalDoorPivots.add(slidingR);
+    portalDoors.set(p.id, {
+      kind: 'slide',
+      doorA: slidingL,
+      doorB: slidingR,
+      dirZ: 1,
+      baseX_A: sx - 0.64,
+      baseX_B: sx + 0.64,
+      openAmount: 0,
+      targetOpen: 0,
+    });
+
     const awning = new THREE.Mesh(new THREE.BoxGeometry(width - 1.2, 0.75, 2.3), neonBlueMat);
     awning.position.set(sx, sy + 4.75, sz + depth / 2 + 0.85);
 
     const signBoard = new THREE.Mesh(new THREE.BoxGeometry(width - 2.4, 2.7, 0.4), ps5SignMat);
     signBoard.position.set(sx, sy + 7.2, sz + depth / 2 + 0.15);
 
-    chunk.add(store, glassFront, awning, signBoard);
+    chunk.add(store, glassFront, doorFrame, slidingL, slidingR, awning, signBoard);
     addBoxCollider(sx, sz, width + 0.6, depth + 0.6, sy + 8.5);
   });
 
@@ -721,9 +849,26 @@ export function buildCityWorld(
     const winBand = new THREE.Mesh(new THREE.BoxGeometry(width + 0.25, 1.45, depth + 0.25), nightWindowMat);
     winBand.position.set(hx, hy + h1 * 0.56, hz);
 
-    // Front Porch & Door facing South (+Z) toward portal ring
-    const door = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.7, 0.28), doorWoodMat);
-    door.position.set(hx, hy + 1.35, hz + depth / 2 + 0.08);
+    // Front Porch & Articulated Hinged Door facing South (+Z) toward portal ring
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.96, 2.86, 0.22), doorFrameMat);
+    doorFrame.position.set(hx, hy + 1.43, hz + depth / 2 + 0.07);
+    const doorPivot = new THREE.Group();
+    doorPivot.position.set(hx - 0.85, hy + 1.35, hz + depth / 2 + 0.14);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.7, 0.14), doorWoodMat);
+    door.position.set(0.85, 0, 0);
+    const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.18), brassHandleMat);
+    doorHandle.position.set(1.5, -0.05, 0.07);
+    doorPivot.add(door, doorHandle);
+    portalDoorPivots.add(doorPivot);
+    portalDoors.set(p.id, {
+      kind: 'swing',
+      doorA: doorPivot,
+      dirZ: 1,
+      baseX_A: hx - 0.85,
+      openAmount: 0,
+      targetOpen: 0,
+    });
+
     const porchStep = new THREE.Mesh(new THREE.BoxGeometry(width * 0.45, 0.26, 2.6), concreteMat);
     porchStep.position.set(hx, hy + 0.13, hz + depth / 2 + 1.3);
 
@@ -736,7 +881,7 @@ export function buildCityWorld(
     signGroup.add(post, board);
     houseForSaleSigns.set(p.id, signGroup);
 
-    chunk.add(mainBody, winBand, door, porchStep, signGroup);
+    chunk.add(mainBody, winBand, doorFrame, doorPivot, porchStep, signGroup);
 
     if (tier === 1) {
       // Pitched cozy cottage roof
@@ -1608,11 +1753,12 @@ export function buildCityWorld(
 
   let lastIsNight: boolean | null = null;
   let lastIsRaining: boolean | null = null;
+  let isHyperRealism = false;
   const chunkList = Array.from(chunks.values());
 
-  // Freeze static world matrices (all static geometry except animated radarDish) for CPU matrix speedup
+  // Freeze static world matrices (all static geometry except animated radarDish & portalDoorPivots)
   const freezeStatic = (obj: THREE.Object3D) => {
-    if (obj === radarDish) return;
+    if (obj === radarDish || portalDoorPivots.has(obj)) return;
     obj.updateMatrix();
     obj.matrixAutoUpdate = false;
     for (let i = 0; i < obj.children.length; i++) {
@@ -1675,9 +1821,13 @@ export function buildCityWorld(
       isRaining: boolean,
       simTime: number,
       isSnowing = false,
-      snowAmount = isSnowing ? 1 : 0
+      snowAmount = isSnowing ? 1 : 0,
+      sunDir?: THREE.Vector3,
+      sunColor?: THREE.Color
     ) => {
       waterUniforms.uTime.value = time;
+      if (sunDir) waterUniforms.uSunDir.value.copy(sunDir);
+      if (sunColor) waterUniforms.uSunColor.value.copy(sunColor);
       radarDish.rotation.y = time * 1.1;
 
       if (isNight !== lastIsNight) {
@@ -1690,7 +1840,7 @@ export function buildCityWorld(
 
       if (isRaining !== lastIsRaining) {
         lastIsRaining = isRaining;
-        const targetRough = isRaining ? 0.24 : 0.82;
+        const targetRough = isRaining ? (isHyperRealism ? 0.14 : 0.24) : isHyperRealism ? 0.56 : 0.82;
         for (let i = 0; i < roadMaterials.length; i++) {
           roadMaterials[i].roughness = targetRough;
         }
@@ -1734,6 +1884,52 @@ export function buildCityWorld(
           b.ewRedMat.emissiveIntensity = !nsGo ? 0.1 : 2.4;
         }
       }
+    },
+    setHyperRealism: (enabled: boolean) => {
+      isHyperRealism = enabled;
+      waterUniforms.uHyper.value = enabled ? 1 : 0;
+      waterMat.roughness = enabled ? 0.04 : 0.14;
+      waterMat.metalness = enabled ? 0.68 : 0.35;
+      waterMat.envMapIntensity = enabled ? 2.4 : 1.0;
+
+      skyscraperGlassMat.roughness = enabled ? 0.04 : 0.22;
+      skyscraperGlassMat.metalness = enabled ? 0.92 : 0.65;
+      skyscraperGlassMat.envMapIntensity = enabled ? 2.8 : 1.0;
+
+      nightWindowMat.roughness = enabled ? 0.05 : 0.2;
+      nightWindowMat.metalness = enabled ? 0.82 : 0.3;
+      nightWindowMat.envMapIntensity = enabled ? 2.3 : 1.0;
+
+      glassDoorMat.roughness = enabled ? 0.03 : 0.06;
+      glassDoorMat.metalness = enabled ? 0.92 : 0.82;
+      glassDoorMat.envMapIntensity = enabled ? 2.6 : 1.0;
+
+      const rainNow = Boolean(lastIsRaining);
+      for (let i = 0; i < roadMaterials.length; i++) {
+        roadMaterials[i].envMapIntensity = enabled ? 1.55 : 1.0;
+        roadMaterials[i].roughness = rainNow ? (enabled ? 0.14 : 0.24) : enabled ? 0.56 : 0.82;
+      }
+    },
+    setPortalDoorTarget: (portalId: string, openTarget: number) => {
+      const entry = portalDoors.get(portalId);
+      if (entry) {
+        entry.targetOpen = THREE.MathUtils.clamp(openTarget, 0, 1);
+      }
+    },
+    updatePortalDoors: (dt: number) => {
+      portalDoors.forEach((d) => {
+        if (Math.abs(d.openAmount - d.targetOpen) < 0.002 && d.openAmount === d.targetOpen) return;
+        d.openAmount = THREE.MathUtils.damp(d.openAmount, d.targetOpen, 9, dt);
+        if (Math.abs(d.openAmount - d.targetOpen) < 0.003) d.openAmount = d.targetOpen;
+        if (d.kind === 'swing') {
+          d.doorA.rotation.y = -d.openAmount * 1.48;
+        } else {
+          d.doorA.position.x = d.baseX_A - d.openAmount * 1.05;
+          if (d.doorB && d.baseX_B !== undefined) {
+            d.doorB.position.x = d.baseX_B + d.openAmount * 1.05;
+          }
+        }
+      });
     },
     syncOwnedHouseSigns: (ownedHouses: Set<string>) => {
       houseForSaleSigns.forEach((signGroup, houseId) => {

@@ -117,12 +117,12 @@ const fallbackCss = `
 
 const buildStamp = new Date().toISOString();
 const html = `<!doctype html>
-<!-- CityWorld Standalone 20v | Built ${buildStamp} | Local Split Screen Multiplayer (2-4 Players), Beachfront PS5 Lounge (8 Games + DualShock 4 + $1 Snack/Juice Vending Machines), Fast Sprint Boost, Auto/Manual Vehicle Headlights, Snow Weather & Footprints, Story Mode 1 & 2, Multiplayer P2P & WS, Save -->
+<!-- CityWorld Standalone 25v | Built ${buildStamp} | Car Dodge Highway Survival Mode (Story 3 + $90/20s + +20km/h/30s), Doorless Vehicles, Hyper Quality Flagship Mode (Sun/Sky/Glass Reflections, Bloom, Suspension, Wipers & Building Door Animations), Local Split Screen Multiplayer (2-4 Players + Interact + Map), Beachfront PS5 Lounge (8 Games + DualShock 4 + $1 Snack/Juice Vending Machines), Fast Sprint Boost, Auto/Manual Vehicle Headlights, Snow Weather & Footprints, Story Mode 1 & 2, Multiplayer P2P & WS, Save -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>CityWorld 20v — 3D Open World Sandbox</title>
+    <title>CityWorld 25v — 3D Open World Sandbox</title>
     <meta name="description" content="Explore CityWorld, a 3D open-world city with 10 districts, driveable vehicles, live traffic, police chases, dynamic weather, day/night cycle, and missions." />
     <meta name="theme-color" content="#020617" />
     <meta name="mobile-web-app-capable" content="yes" />

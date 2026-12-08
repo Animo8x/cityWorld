@@ -5,6 +5,8 @@ import { VEHICLE_CATALOG } from '../game/vehicles/vehicleCatalog';
 import { INTERIOR_PORTALS } from '../game/world/worldLayout';
 import {
   HudSnapshot,
+  HyperQualitySettings,
+  HyperShadowTier,
   Language,
   MultiplayerSessionSummary,
   NetworkQualityMode,
@@ -43,6 +45,7 @@ import {
   Download,
   ZoomIn,
   ZoomOut,
+  AlertTriangle,
 } from 'lucide-react';
 import { getText } from '../i18n/translations';
 
@@ -61,6 +64,7 @@ interface PauseModalProps {
   onCycleWeather: () => void;
   onAdvanceTime: () => void;
   onSetQualityMode: (mode: QualityMode) => void;
+  onSetHyperSettings: (patch: Partial<HyperQualitySettings>) => void;
   onSetLanguage: (lang: Language) => void;
   onRedeemCode: (code: string) => { ok: boolean; message: string };
   onChangePlayerName: (name: string) => void;
@@ -74,9 +78,10 @@ interface PauseModalProps {
   onSaveGame: () => boolean;
   onResetSave: () => void;
   onExitStory?: () => void;
+  onExitDodge?: () => void;
 }
 
-const QUALITY_MODES: QualityMode[] = ['very_low', 'low', 'medium', 'high', 'ultra'];
+const QUALITY_MODES: QualityMode[] = ['very_low', 'low', 'medium', 'high', 'ultra', 'hyper'];
 
 export const PauseModal: React.FC<PauseModalProps> = ({
   hud,
@@ -93,6 +98,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onCycleWeather,
   onAdvanceTime,
   onSetQualityMode,
+  onSetHyperSettings,
   onSetLanguage,
   onRedeemCode,
   onChangePlayerName,
@@ -102,6 +108,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onSaveGame,
   onResetSave,
   onExitStory,
+  onExitDodge,
 }) => {
   const [tab, setTab] = useState<'environment' | 'multiplayer' | 'missions' | 'unity'>('environment');
   const [codeInput, setCodeInput] = useState('');
@@ -114,6 +121,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   const [nameSavedNotice, setNameSavedNotice] = useState(false);
   const [saveNotice, setSaveNotice] = useState(false);
   const [confirmResetSave, setConfirmResetSave] = useState(false);
+  const [confirmHyperWarning, setConfirmHyperWarning] = useState(false);
   const t = getText(hud.language);
   const isRtl = hud.language === 'ar';
 
@@ -144,7 +152,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           >
             <Settings className="w-3.5 h-3.5" /> {t.settingsTab}
           </button>
-          {!hud.story.active && !hud.localSplit.active && (
+          {!hud.story.active && !hud.localSplit.active && !hud.dodge.active && (
             <>
               <button
                 onClick={() => setTab('multiplayer')}
@@ -446,6 +454,17 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                   </div>
                 )}
 
+                {hud.dodge.active && onExitDodge && (
+                  <div className="p-3 rounded-lg bg-amber-950/60 border border-amber-500/60 space-y-2">
+                    <button
+                      onClick={onExitDodge}
+                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black cursor-pointer shadow-lg"
+                    >
+                      <LogOut className="w-4 h-4" /> {t.dodgeBackToModesBtn}
+                    </button>
+                  </div>
+                )}
+
                 {/* Language Switcher */}
                 <div>
                   <h4 className="flex items-center gap-1.5 text-xs font-bold text-white mb-2">
@@ -475,30 +494,167 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                   </div>
                 </div>
 
-                {/* 5 Graphics Quality Modes */}
+                {/* 6 Graphics Quality Modes (including Red Flagship Hyper Mode) */}
                 <div className="pt-3 border-t border-slate-800">
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="text-xs font-bold text-white">{t.graphicsQuality}</h4>
                     <span className="text-[11px] font-bold text-emerald-400 tabular-nums">{hud.fps} FPS</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {QUALITY_MODES.map((mode) => (
-                      <button
-                        key={mode}
-                        onClick={() => onSetQualityMode(mode)}
-                        className={`px-2.5 py-2 rounded text-xs font-bold cursor-pointer ${
-                          hud.qualityMode === mode
-                            ? 'bg-amber-500 text-slate-950'
-                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                        }`}
-                      >
-                        {t.qualityLabels[mode]}
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-2 gap-2">
+                    {QUALITY_MODES.map((mode) => {
+                      const isHyper = mode === 'hyper';
+                      const isSelected = hud.qualityMode === mode;
+                      const btnClass = isHyper
+                        ? isSelected
+                          ? 'bg-red-600 text-white border border-red-300 shadow-lg shadow-red-950/60'
+                          : 'bg-red-950/90 hover:bg-red-900 text-red-200 border border-red-500/80'
+                        : isSelected
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700';
+
+                      return (
+                        <button
+                          key={mode}
+                          onClick={() => {
+                            if (isHyper && hud.qualityMode !== 'hyper') {
+                              setConfirmHyperWarning(true);
+                              return;
+                            }
+                            onSetQualityMode(mode);
+                          }}
+                          className={`px-2.5 py-2 rounded text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5 ${btnClass}`}
+                        >
+                          {isHyper && <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-red-300" />}
+                          <span>{t.qualityLabels[mode]}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <p className="mt-2 text-[11px] text-slate-400 leading-relaxed">
+                  <p className={`mt-2 text-[11px] leading-relaxed ${hud.qualityMode === 'hyper' ? 'text-red-300 font-semibold' : 'text-slate-400'}`}>
                     {t.qualityHints[hud.qualityMode]}
                   </p>
+
+                  {hud.qualityMode === 'hyper' && (
+                    <div className="mt-3 p-3.5 rounded-lg bg-red-950/45 border border-red-500/70 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-xs font-black text-red-200">
+                          <Sparkles className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                          {t.hyperTuneTitle}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-red-600/35 border border-red-400/50 text-[10px] font-black text-red-200 tabular-nums shrink-0">
+                          {hud.hyperSettings.resolutionScale >= 0.95
+                            ? t.hyperRes4K
+                            : hud.hyperSettings.resolutionScale >= 0.7
+                              ? t.hyperRes2K
+                              : t.hyperResLow}
+                        </span>
+                      </div>
+
+                      {/* Resolution / 4K Scale Slider */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-slate-200">{t.hyperResLabel}</span>
+                          <span className="font-black text-amber-300 tabular-nums">
+                            {Math.round(hud.hyperSettings.resolutionScale * 100)}%
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() =>
+                              onSetHyperSettings({
+                                resolutionScale: Math.max(
+                                  0.35,
+                                  Math.round((hud.hyperSettings.resolutionScale - 0.1) * 100) / 100
+                                ),
+                              })
+                            }
+                            disabled={hud.hyperSettings.resolutionScale <= 0.36}
+                            className="p-1.5 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-red-200 border border-red-500/40 cursor-pointer shrink-0"
+                            aria-label="Lower Hyper Resolution"
+                          >
+                            <ZoomOut className="w-3.5 h-3.5" />
+                          </button>
+                          <input
+                            type="range"
+                            min={0.35}
+                            max={1.0}
+                            step={0.05}
+                            value={hud.hyperSettings.resolutionScale}
+                            onChange={(e) =>
+                              onSetHyperSettings({ resolutionScale: Number(e.target.value) })
+                            }
+                            className="flex-1 accent-red-500 cursor-pointer"
+                          />
+                          <button
+                            onClick={() =>
+                              onSetHyperSettings({
+                                resolutionScale: Math.min(
+                                  1.0,
+                                  Math.round((hud.hyperSettings.resolutionScale + 0.1) * 100) / 100
+                                ),
+                              })
+                            }
+                            disabled={hud.hyperSettings.resolutionScale >= 0.99}
+                            className="p-1.5 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-red-200 border border-red-500/40 cursor-pointer shrink-0"
+                            aria-label="Raise Hyper Resolution"
+                          >
+                            <ZoomIn className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Shadow Quality Selector (Off / 1K / 2K / 4K) */}
+                      <div className="space-y-1.5 pt-2 border-t border-red-500/30">
+                        <div className="text-[11px] font-bold text-slate-200">{t.hyperShadowsLabel}</div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                          {(
+                            [
+                              { id: 'off', label: t.hyperShadowOff },
+                              { id: 'medium', label: t.hyperShadowMed },
+                              { id: 'high', label: t.hyperShadowHigh },
+                              { id: '4k', label: t.hyperShadow4K },
+                            ] as Array<{ id: HyperShadowTier; label: string }>
+                          ).map((tier) => {
+                            const active = hud.hyperSettings.shadowTier === tier.id;
+                            return (
+                              <button
+                                key={tier.id}
+                                onClick={() => onSetHyperSettings({ shadowTier: tier.id })}
+                                className={`px-2 py-1.5 rounded text-[11px] font-extrabold cursor-pointer ${
+                                  active
+                                    ? 'bg-red-600 text-white border border-red-300'
+                                    : 'bg-slate-900/90 text-slate-300 hover:bg-slate-800 border border-slate-700'
+                                }`}
+                              >
+                                {tier.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Sun, Glass & Water Reflections Toggle */}
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-red-500/30">
+                        <span className="text-[11px] font-bold text-slate-200">
+                          {t.hyperReflectionsLabel}
+                        </span>
+                        <button
+                          onClick={() =>
+                            onSetHyperSettings({
+                              reflectionsEnabled: !hud.hyperSettings.reflectionsEnabled,
+                            })
+                          }
+                          className={`px-3 py-1 rounded text-[11px] font-black cursor-pointer shrink-0 ${
+                            hud.hyperSettings.reflectionsEnabled
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-slate-800 text-slate-300 border border-slate-600'
+                          }`}
+                        >
+                          {hud.hyperSettings.reflectionsEnabled ? t.hyperOn : t.hyperOff}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Button Size (Enlarge / Shrink) */}
@@ -645,8 +801,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                   )}
                 </div>
 
-                {/* Single Player Save & Reset (Free Roam only — hidden in Story Mode) */}
-                {!hud.story.active && (
+                {/* Single Player Save & Reset (Free Roam only — hidden in Story/Dodge Mode) */}
+                {!hud.story.active && !hud.dodge.active && (
                   <div className="pt-3 border-t border-slate-800 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="flex items-center gap-1.5 text-xs font-bold text-emerald-400">
@@ -717,7 +873,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     onClick={onDownloadHtml}
                     className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-cyan-200 text-xs font-black cursor-pointer"
                   >
-                    <Download className="w-4 h-4 text-cyan-300" /> {t.downloadHtmlBtn} (20v)
+                    <Download className="w-4 h-4 text-cyan-300" /> {t.downloadHtmlBtn} (25v)
                   </button>
                   <p className="text-[11px] text-slate-400">{t.downloadHtmlHint}</p>
                 </div>
@@ -787,6 +943,43 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           )}
         </div>
       </div>
+
+      {confirmHyperWarning && (
+        <div className="fixed inset-0 z-50 bg-slate-950/92 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border-2 border-red-500 rounded-xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-red-950/90 border-b border-red-500/50 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-lg bg-red-600/30 border border-red-400/60 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-red-300" />
+              </div>
+              <h3 className="text-sm sm:text-base font-black text-red-200 leading-snug">
+                {t.hyperWarningTitle}
+              </h3>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                {t.hyperWarningBody}
+              </p>
+              <div className="flex flex-col gap-2">
+                <button
+                  onClick={() => {
+                    setConfirmHyperWarning(false);
+                    onSetQualityMode('hyper');
+                  }}
+                  className="w-full px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs sm:text-sm font-black cursor-pointer"
+                >
+                  {t.hyperWarningConfirm}
+                </button>
+                <button
+                  onClick={() => setConfirmHyperWarning(false)}
+                  className="w-full px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm font-bold cursor-pointer"
+                >
+                  {t.hyperWarningCancel}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -3,6 +3,7 @@ import {
   ArrowRight,
   BookOpen,
   Calendar,
+  CarFront,
   CheckCircle2,
   Clock,
   Lock,
@@ -24,11 +25,21 @@ function formatCooldownMs(ms: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function formatDodgeBest(sec: number): string {
+  const safe = Math.max(0, sec);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  const wholeSec = Math.floor(rem);
+  const tenths = Math.floor((rem - wholeSec) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(wholeSec).padStart(2, '0')}.${tenths}`;
+}
+
 interface StorySelectModalProps {
   open: boolean;
   language: Language;
   story1Completed: boolean;
   zombieCooldownUntil: number;
+  dodgeBestTimeSec: number;
   onSelectStory: (storyId: StoryId) => void;
   onClose: () => void;
 }
@@ -38,6 +49,7 @@ export const StorySelectModal: React.FC<StorySelectModalProps> = ({
   language,
   story1Completed,
   zombieCooldownUntil,
+  dodgeBestTimeSec,
   onSelectStory,
   onClose,
 }) => {
@@ -203,6 +215,40 @@ export const StorySelectModal: React.FC<StorySelectModalProps> = ({
                   <span>{t.story2PlayBtn}</span>
                 </>
               )}
+            </button>
+          </div>
+
+          {/* STORY 3: CAR DODGE HIGHWAY SURVIVAL */}
+          <div className="rounded-xl border p-4 sm:p-5 bg-slate-950/90 border-amber-500/60 transition-colors">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2">
+                <CarFront className="w-4 h-4 text-amber-400 shrink-0" />
+                <h3 className="text-sm sm:text-base font-black text-white">{t.story3Title}</h3>
+              </div>
+
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-black border bg-amber-500/15 border-amber-400/50 text-amber-300">
+                <CheckCircle2 className="w-3.5 h-3.5 text-amber-400" />
+                <span>{t.story3BadgeOpen}</span>
+              </span>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed mb-3">{t.story3Desc}</p>
+
+            {dodgeBestTimeSec > 0 && (
+              <div className="mb-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] font-bold text-sky-300 tabular-nums">
+                <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                <span>
+                  {t.dodgeBestLabel}: {formatDodgeBest(dodgeBestTimeSec)}
+                </span>
+              </div>
+            )}
+
+            <button
+              onClick={() => onSelectStory('car_dodge')}
+              className="w-full py-2.5 px-4 rounded-lg font-black text-xs sm:text-sm flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 cursor-pointer shadow-lg transition-transform"
+            >
+              <CarFront className="w-4 h-4" />
+              <span>{t.story3PlayBtn}</span>
             </button>
           </div>
         </div>

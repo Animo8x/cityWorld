@@ -121,12 +121,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             {t.titleDesc}
           </p>
           <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded bg-slate-900/85 border border-cyan-400/40 text-[11px] font-bold text-cyan-300">
-            <span>20v</span>
+            <span>25v</span>
             <span className="text-slate-400">·</span>
             <span>
               {language === 'ar'
-                ? 'اللعب الجماعي المحلي (تقسيم شاشة 2–4 لاعبين) + صالة PS5 + طقس الثلج'
-                : 'Local Split Screen Multiplayer (2–4P) + PS5 Lounge + Snow Weather'}
+                ? 'طور تفادي السيارات + خارق الجودة + اللعب الجماعي المحلي (2–4)'
+                : 'Car Dodge Mode + Hyper Quality + Split Screen (2–4P)'}
             </span>
           </div>
         </div>

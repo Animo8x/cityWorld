@@ -2,6 +2,8 @@ import { WEAPON_CATALOG } from '../combat/weaponSystem';
 import { MISSION_REGISTRY } from '../missions/missionSystem';
 import { PLAYER_SKINS } from '../player/skinCatalog';
 import {
+  HyperQualitySettings,
+  HyperShadowTier,
   PlayerSkinId,
   QualityMode,
   VehicleClassId,
@@ -42,16 +44,44 @@ export interface SinglePlayerSaveData {
   ownedSkins: PlayerSkinId[];
   ownedHouses: string[];
   completedMissionIds: string[];
+  dodgeBestTimeSec?: number;
   environment: {
     timeHours: number;
     weather: WeatherType;
     qualityMode: QualityMode;
+    hyperSettings?: HyperQualitySettings;
     muted: boolean;
   };
 }
 
+export const DODGE_BEST_TIME_KEY = 'cityworld_dodge_best_time_v1';
+
+export function loadDodgeBestTime(): number {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 0;
+    const raw = Number(window.localStorage.getItem(DODGE_BEST_TIME_KEY) ?? 0);
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveDodgeBestTime(sec: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (!Number.isFinite(sec) || sec <= 0) return;
+    const cur = loadDodgeBestTime();
+    if (sec > cur) {
+      window.localStorage.setItem(DODGE_BEST_TIME_KEY, String(Math.round(sec * 10) / 10));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const VALID_WEATHERS: WeatherType[] = ['clear', 'cloudy', 'rain', 'fog', 'snow'];
-const VALID_QUALITIES: QualityMode[] = ['very_low', 'low', 'medium', 'high', 'ultra'];
+const VALID_QUALITIES: QualityMode[] = ['very_low', 'low', 'medium', 'high', 'ultra', 'hyper'];
+const VALID_HYPER_SHADOWS: HyperShadowTier[] = ['off', 'medium', 'high', '4k'];
 const VALID_MISSION_IDS = new Set(MISSION_REGISTRY.map((m) => m.id));
 const VALID_HOUSE_IDS = new Set(INTERIOR_PORTALS.filter((p) => p.kind === 'house').map((p) => p.id));
 
@@ -157,6 +187,14 @@ export function loadSinglePlayerSave(): SinglePlayerSaveData | null {
     const qualityMode: QualityMode = VALID_QUALITIES.includes(envRaw.qualityMode as QualityMode)
       ? (envRaw.qualityMode as QualityMode)
       : 'medium';
+    const hsRaw = (envRaw.hyperSettings ?? {}) as Partial<HyperQualitySettings>;
+    const hyperSettings: HyperQualitySettings = {
+      resolutionScale: clampFinite(hsRaw.resolutionScale, 0.35, 1.0, 1.0),
+      shadowTier: VALID_HYPER_SHADOWS.includes(hsRaw.shadowTier as HyperShadowTier)
+        ? (hsRaw.shadowTier as HyperShadowTier)
+        : '4k',
+      reflectionsEnabled: hsRaw.reflectionsEnabled !== false,
+    };
 
     return {
       version: 1,
@@ -182,10 +220,12 @@ export function loadSinglePlayerSave(): SinglePlayerSaveData | null {
       ownedSkins: Array.from(ownedSkinsSet),
       ownedHouses: Array.from(ownedHousesSet),
       completedMissionIds: Array.from(completedSet),
+      dodgeBestTimeSec: clampFinite(parsed.dodgeBestTimeSec, 0, 999_999, loadDodgeBestTime()),
       environment: {
         timeHours: clampFinite(envRaw.timeHours, 0, 23.99, 10.5),
         weather,
         qualityMode,
+        hyperSettings,
         muted: Boolean(envRaw.muted),
       },
     };
