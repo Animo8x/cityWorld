@@ -6,6 +6,7 @@ import {
   CarFront,
   CheckCircle2,
   Clock,
+  Crosshair,
   Lock,
   MessageSquare,
   PhoneCall,
@@ -249,6 +250,31 @@ export const StorySelectModal: React.FC<StorySelectModalProps> = ({
             >
               <CarFront className="w-4 h-4" />
               <span>{t.story3PlayBtn}</span>
+            </button>
+          </div>
+
+          {/* MODE 4: SHOOTER GUN – LOCAL SPLIT-SCREEN GUN GAME */}
+          <div className="rounded-xl border p-4 sm:p-5 bg-slate-950/90 border-rose-500/65 transition-colors">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2">
+                <Crosshair className="w-4 h-4 text-rose-400 shrink-0" />
+                <h3 className="text-sm sm:text-base font-black text-white">{t.story4Title}</h3>
+              </div>
+
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-black border bg-rose-500/15 border-rose-400/50 text-rose-300">
+                <Crosshair className="w-3.5 h-3.5 text-rose-400" />
+                <span>{t.story4BadgeOpen}</span>
+              </span>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed mb-4">{t.story4Desc}</p>
+
+            <button
+              onClick={() => onSelectStory('shooter_gun')}
+              className="w-full py-2.5 px-4 rounded-lg font-black text-xs sm:text-sm flex items-center justify-center gap-2 bg-rose-500 hover:bg-rose-400 active:scale-[0.99] text-white cursor-pointer shadow-lg transition-transform"
+            >
+              <Crosshair className="w-4 h-4" />
+              <span>{t.story4PlayBtn}</span>
             </button>
           </div>
         </div>

@@ -23,6 +23,7 @@ import { WorldMapModal } from './components/WorldMapModal';
 import { PlayStation5Modal } from './components/PlayStation5Modal';
 import { SplitScreenHUD } from './components/SplitScreenHUD';
 import { HighwayDodgeOverlay } from './components/HighwayDodgeOverlay';
+import { ShooterGunOverlay } from './components/ShooterGunOverlay';
 
 const BUTTON_SCALE_STORAGE_KEY = 'cityworld_button_scale_v1';
 const BUTTON_OPACITY_STORAGE_KEY = 'cityworld_button_opacity_v1';
@@ -127,7 +128,7 @@ export default function App() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'CityWorld-v25.html';
+        a.download = 'CityWorld-v29.html';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -146,7 +147,7 @@ export default function App() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'CityWorld-v25.html';
+        a.download = 'CityWorld-v29.html';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -159,7 +160,7 @@ export default function App() {
 
     const a = document.createElement('a');
     a.href = downloadUrl;
-    a.download = 'CityWorld-v25.html';
+    a.download = 'CityWorld-v29.html';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -225,6 +226,7 @@ export default function App() {
             onStartLocalSplitScreen={(count) => engineRef.current?.startLocalSplitScreen(count)}
             onSetLocalPlayerNames={(names) => engineRef.current?.setLocalPlayerNames(names)}
             onDownloadHtml={handleDownloadStandaloneHtml}
+            blockKeyboardStart={showStorySelect || Boolean(hud.shooter.lobbyOpen || hud.shooter.wheelOpen)}
           />
           <StorySelectModal
             open={showStorySelect}
@@ -241,7 +243,7 @@ export default function App() {
         </>
       )}
 
-      {hud && hud.phase !== 'title' && !hud.localSplit.active && !hud.dodge.active && (
+      {hud && hud.phase !== 'title' && !hud.localSplit.active && !hud.dodge.active && !hud.shooter.active && (
         <GameHUD
           hud={hud}
           touchEnabled={touchEnabled}
@@ -267,6 +269,7 @@ export default function App() {
         <SplitScreenHUD
           language={hud.language}
           localSplit={hud.localSplit}
+          shooter={hud.shooter}
           fps={hud.fps}
           buttonScale={buttonScale}
           buttonOpacity={buttonOpacity}
@@ -278,6 +281,26 @@ export default function App() {
           onAction={(slotIdx, action) => engineRef.current?.triggerSplitAction(slotIdx, action)}
           onOpenMap={(slotIdx) => engineRef.current?.openSplitMap(slotIdx)}
           onOpenPause={() => engineRef.current?.togglePause()}
+        />
+      )}
+
+      {hud && (hud.shooter.lobbyOpen || hud.shooter.wheelOpen || (hud.shooter.active && hud.shooter.finished)) && (
+        <ShooterGunOverlay
+          hud={hud}
+          onCloseLobby={() => {
+            engineRef.current?.closeShooterGunLobby();
+            setShowStorySelect(true);
+          }}
+          onSetPlayerCount={(cnt) => engineRef.current?.setShooterPlayerCount(cnt)}
+          onSetPlayerNames={(names) => engineRef.current?.setLocalPlayerNames(names)}
+          onStartWheel={() => engineRef.current?.startShooterGunWheel()}
+          onWheelComplete={() => engineRef.current?.launchShooterGunMatch()}
+          onRematch={() => engineRef.current?.rematchShooterGun()}
+          onNewMatchSpin={() => engineRef.current?.spinNewShooterGunMatch()}
+          onBackToModes={() => {
+            engineRef.current?.exitShooterGunToMenu(true);
+            setShowStorySelect(true);
+          }}
         />
       )}
 
@@ -374,6 +397,10 @@ export default function App() {
           onExitStory={() => engineRef.current?.exitStoryToMenu()}
           onExitDodge={() => {
             engineRef.current?.exitDodgeToMenu();
+            setShowStorySelect(true);
+          }}
+          onExitShooter={() => {
+            engineRef.current?.exitShooterGunToMenu(true);
             setShowStorySelect(true);
           }}
         />

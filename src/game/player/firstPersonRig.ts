@@ -41,6 +41,7 @@ export class FirstPersonViewmodel {
   private punchTimer = 0;
   private punchSide = 1;
   private bobPhase = 0;
+  private equipTimer = 0;
 
   constructor() {
     this.root = new THREE.Group();
@@ -110,54 +111,83 @@ export class FirstPersonViewmodel {
     this.muzzleFlash.visible = false;
     this.weaponAttach.add(this.muzzleFlash);
 
-    // FPS Pistol
+    // FPS Pistol (Crisp slide, iron sights, two-handed tactical support hand)
     const pistol = new THREE.Group();
-    const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.062, 0.23), darkMetal);
+    const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.062, 0.24), darkMetal);
     pSlide.position.set(0, 0.015, -0.05);
+    const pBarrelTip = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.06, 8).rotateX(Math.PI / 2), chromeMat);
+    pBarrelTip.position.set(0, 0.016, -0.18);
+    const pSightFront = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.014, 0.014), accentCyan);
+    pSightFront.position.set(0, 0.051, -0.145);
     const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.09, 0.058), gripMat);
     pGrip.position.set(0, -0.045, 0.02);
     pGrip.rotation.x = 0.22;
-    pistol.add(pSlide, pGrip);
+    const pSupportArm = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.23), this.sleeveMat);
+    pSupportArm.position.set(-0.08, -0.09, 0.1);
+    pSupportArm.rotation.set(0.32, 0.42, 0.14);
+    pistol.add(pSlide, pBarrelTip, pSightFront, pGrip, pSupportArm);
 
-    // FPS SMG
+    // FPS SMG (Compact tactical receiver, extended barrel, vertical foregrip, left support hand)
     const smg = new THREE.Group();
-    const smgBody = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.08, 0.36), darkMetal);
+    const smgBody = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.082, 0.36), darkMetal);
     smgBody.position.set(0, 0.02, -0.08);
+    const smgRail = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.02, 0.22), chromeMat);
+    smgRail.position.set(0, 0.068, -0.09);
     const smgBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.16, 8).rotateX(Math.PI / 2), chromeMat);
     smgBarrel.position.set(0, 0.025, -0.32);
     const smgMag = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 0.052), gripMat);
     smgMag.position.set(0, -0.075, -0.09);
     smgMag.rotation.x = -0.12;
-    smg.add(smgBody, smgBarrel, smgMag);
+    const smgSupportArm = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.062, 0.24), this.sleeveMat);
+    smgSupportArm.position.set(-0.095, -0.065, -0.02);
+    smgSupportArm.rotation.set(0.24, 0.48, 0.16);
+    smg.add(smgBody, smgRail, smgBarrel, smgMag, smgSupportArm);
 
-    // FPS Shotgun
+    // FPS Shotgun (Twin pump-action tubes, wood furniture, left support hand on pump)
     const shotgun = new THREE.Group();
-    const shBarrel = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.068, 0.52), darkMetal);
+    const shBarrel = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.068, 0.54), darkMetal);
     shBarrel.position.set(0, 0.022, -0.14);
-    const shPump = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.065, 0.16), woodMat);
+    const shTube = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.42, 8).rotateX(Math.PI / 2), chromeMat);
+    shTube.position.set(0, -0.012, -0.18);
+    const shPump = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.066, 0.17), woodMat);
     shPump.position.set(0, -0.018, -0.18);
     const shStock = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.075, 0.22), woodMat);
     shStock.position.set(0, -0.005, 0.16);
-    shotgun.add(shBarrel, shPump, shStock);
+    const shSupportArm = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.062, 0.26), this.sleeveMat);
+    shSupportArm.position.set(-0.1, -0.065, -0.06);
+    shSupportArm.rotation.set(0.2, 0.52, 0.18);
+    shotgun.add(shBarrel, shTube, shPump, shStock, shSupportArm);
 
-    // FPS Rifle
+    // FPS Rifle (Titan AR-15: upper/lower receiver, curved mag, holo optic + dot, handguard & left arm)
     const rifle = new THREE.Group();
-    const rfBody = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.082, 0.52), darkMetal);
+    const rfBody = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.084, 0.52), darkMetal);
     rfBody.position.set(0, 0.022, -0.12);
+    const rfBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.18, 8).rotateX(Math.PI / 2), chromeMat);
+    rfBarrel.position.set(0, 0.026, -0.44);
     const rfMag = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.15, 0.06), gripMat);
     rfMag.position.set(0, -0.085, -0.09);
     rfMag.rotation.x = 0.22;
-    const rfSight = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.04, 0.12), gripMat);
-    rfSight.position.set(0, 0.075, -0.04);
-    rifle.add(rfBody, rfMag, rfSight);
+    const rfSight = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.046, 0.13), gripMat);
+    rfSight.position.set(0, 0.078, -0.04);
+    const rfLens = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.024, 0.012), accentCyan);
+    rfLens.position.set(0, 0.08, -0.01);
+    const rfSupportArm = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.062, 0.26), this.sleeveMat);
+    rfSupportArm.position.set(-0.105, -0.062, -0.07);
+    rfSupportArm.rotation.set(0.18, 0.54, 0.18);
+    rifle.add(rfBody, rfBarrel, rfMag, rfSight, rfLens, rfSupportArm);
 
-    // FPS HX-7 RPG (slung neatly on lower-right shoulder/hip so it never blocks view)
+    // FPS HX-7 RPG (Olive launch tube, crimson warhead, iron sight & stabilizing left arm)
     const rpg = new THREE.Group();
     const rpgTube = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.72, 10).rotateX(Math.PI / 2), oliveMat);
     rpgTube.position.set(0.03, 0.035, -0.12);
+    const rpgFlange = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.06, 10).rotateX(Math.PI / 2), gripMat);
+    rpgFlange.position.set(0.03, 0.035, -0.46);
     const rpgCone = new THREE.Mesh(new THREE.ConeGeometry(0.076, 0.2, 10).rotateX(-Math.PI / 2), warheadMat);
     rpgCone.position.set(0.03, 0.035, -0.56);
-    rpg.add(rpgTube, rpgCone);
+    const rpgSupportArm = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.064, 0.24), this.sleeveMat);
+    rpgSupportArm.position.set(-0.08, -0.058, -0.04);
+    rpgSupportArm.rotation.set(0.22, 0.45, 0.16);
+    rpg.add(rpgTube, rpgFlange, rpgCone, rpgSupportArm);
 
     this.fpWeaponMeshes = { pistol, smg, shotgun, rifle, rpg };
     this.weaponAttach.add(pistol, smg, shotgun, rifle, rpg);
@@ -382,6 +412,10 @@ export class FirstPersonViewmodel {
     this.punchSide *= -1;
   }
 
+  public triggerEquip(): void {
+    this.equipTimer = 0.24;
+  }
+
   public update(
     dt: number,
     state: {
@@ -393,6 +427,8 @@ export class FirstPersonViewmodel {
       isMoving: boolean;
       isSprinting: boolean;
       isSwimming: boolean;
+      isReloading?: boolean;
+      reloadProgress?: number;
     }
   ): void {
     this.root.visible = state.active;
@@ -411,6 +447,9 @@ export class FirstPersonViewmodel {
     }
     if (this.punchTimer > 0) {
       this.punchTimer = Math.max(0, this.punchTimer - dt);
+    }
+    if (this.equipTimer > 0) {
+      this.equipTimer = Math.max(0, this.equipTimer - dt);
     }
 
     if (state.mode === 'on_foot') {
@@ -431,8 +470,21 @@ export class FirstPersonViewmodel {
       const bobX = state.isMoving ? Math.cos(this.bobPhase) * 0.014 : 0;
       const bobY = state.isMoving ? Math.abs(Math.sin(this.bobPhase)) * 0.015 : Math.sin(this.bobPhase) * 0.004;
 
-      this.weaponAttach.position.set(0.24 + bobX, -0.23 - bobY, -0.44 + this.recoil);
-      this.weaponAttach.rotation.set(this.recoilRot, 0, 0);
+      const equipDip = this.equipTimer > 0 ? Math.sin((this.equipTimer / 0.24) * Math.PI * 0.5) : 0;
+      const reloadAmt = state.isReloading
+        ? Math.sin(Math.max(0, Math.min(1, state.reloadProgress ?? 0)) * Math.PI)
+        : 0;
+
+      this.weaponAttach.position.set(
+        0.24 + bobX - reloadAmt * 0.04,
+        -0.23 - bobY - equipDip * 0.14 - reloadAmt * 0.11,
+        -0.44 + this.recoil + reloadAmt * 0.05
+      );
+      this.weaponAttach.rotation.set(
+        this.recoilRot - equipDip * 0.35 - reloadAmt * 0.42,
+        reloadAmt * 0.28,
+        reloadAmt * 0.42
+      );
 
       // Punch swing keeps fists low-profile & never hides center screen
       const swing = this.punchTimer > 0 ? Math.sin((this.punchTimer / 0.28) * Math.PI) : 0;

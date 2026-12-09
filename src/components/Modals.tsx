@@ -79,6 +79,7 @@ interface PauseModalProps {
   onResetSave: () => void;
   onExitStory?: () => void;
   onExitDodge?: () => void;
+  onExitShooter?: () => void;
 }
 
 const QUALITY_MODES: QualityMode[] = ['very_low', 'low', 'medium', 'high', 'ultra', 'hyper'];
@@ -109,6 +110,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onResetSave,
   onExitStory,
   onExitDodge,
+  onExitShooter,
 }) => {
   const [tab, setTab] = useState<'environment' | 'multiplayer' | 'missions' | 'unity'>('environment');
   const [codeInput, setCodeInput] = useState('');
@@ -385,7 +387,21 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           {tab === 'environment' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="p-4 rounded-lg bg-slate-950/70 border border-slate-800 space-y-4">
-                {hud.localSplit.active && onExitLocalSplitScreen && (
+                {hud.shooter.active && onExitShooter && (
+                  <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-500/60 space-y-2">
+                    <button
+                      onClick={onExitShooter}
+                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-black cursor-pointer shadow-lg"
+                    >
+                      <LogOut className="w-4 h-4" /> {t.shooterExitToMenu}
+                    </button>
+                    <p className="text-[11px] font-bold text-rose-200/90 leading-relaxed text-center">
+                      {t.shooterExitHint}
+                    </p>
+                  </div>
+                )}
+
+                {!hud.shooter.active && hud.localSplit.active && onExitLocalSplitScreen && (
                   <div className="p-3 rounded-lg bg-sky-950/60 border border-sky-500/50 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-black text-sky-300">
@@ -873,7 +889,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     onClick={onDownloadHtml}
                     className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-cyan-200 text-xs font-black cursor-pointer"
                   >
-                    <Download className="w-4 h-4 text-cyan-300" /> {t.downloadHtmlBtn} (25v)
+                    <Download className="w-4 h-4 text-cyan-300" /> {t.downloadHtmlBtn} (29v)
                   </button>
                   <p className="text-[11px] text-slate-400">{t.downloadHtmlHint}</p>
                 </div>

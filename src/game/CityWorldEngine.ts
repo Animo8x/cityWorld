@@ -8,6 +8,19 @@ import { PedestrianSystem } from './ai/pedestrianSystem';
 import { TrafficAgent, TrafficSystem } from './ai/trafficSystem';
 import { SoundEngine } from './audio/soundEngine';
 import { WeaponSystem, WEAPON_CATALOG } from './combat/weaponSystem';
+import {
+  raycastObstacles,
+  raycastPlayerHitbox,
+  SHOOTER_ARENA_CX,
+  SHOOTER_ARENA_CZ,
+  SHOOTER_ARENA_HALF,
+  SHOOTER_ARENA_Y,
+  SHOOTER_MAP_ACCENTS,
+  SHOOTER_MAPS_ORDER,
+  SHOOTER_WEAPON_LADDER,
+  SHOOTER_WIN_KILLS,
+  ShooterGunManager,
+} from './combat/shooterGunMode';
 import { SnowFootprintSystem } from './environment/snowFootprints';
 import { WeatherAndTimeSystem } from './environment/weatherAndTime';
 import { MISSION_REGISTRY, MissionSystem } from './missions/missionSystem';
@@ -50,6 +63,7 @@ import {
   PlayerSkinId,
   QualityMode,
   ServerRegionId,
+  ShooterMapId,
   StoryId,
   VehicleClassId,
   WeaponId,
@@ -133,6 +147,8 @@ export class CityWorldEngine {
   private _splitSnowFocus: Array<{ x: number; y: number; z: number; heading: number; onGround: boolean; inInterior: boolean; isSwimming: boolean; inVehicle: boolean }> = [];
   private story!: StoryModeSystem;
   private dodge!: HighwayDodgeSystem;
+  private shooter!: ShooterGunManager;
+  private _shooterCamDir = new THREE.Vector3();
   private dodgeBestTimeSec = 0;
   private dodgeSteerDir: -1 | 0 | 1 = 0;
   private freeRoamBackup: SinglePlayerSaveData | null = null;
@@ -323,6 +339,7 @@ export class CityWorldEngine {
     this.gpsRenderer = new GpsPathRenderer(this.scene);
     this.story = new StoryModeSystem(this.scene);
     this.dodge = new HighwayDodgeSystem(this.scene, this.dodgeBestTimeSec);
+    this.shooter = new ShooterGunManager(this.scene);
     this.localSplit = new LocalSplitScreenManager(
       this.scene,
       this.player,
@@ -806,7 +823,7 @@ export class CityWorldEngine {
   }
 
   public toggleFirstPerson(): void {
-    if (this.dodge.active) return;
+    if (this.dodge.active || this.shooter.active) return;
     this.sound.init();
     const fp = this.cameraCtrl.toggleFirstPerson(this.activeVehicle?.heading ?? this.player.heading);
     if (!fp && this.activeVehicle) {
@@ -1008,6 +1025,11 @@ export class CityWorldEngine {
         trafficCount = Math.min(trafficCount, 18);
         pedCount = Math.min(pedCount, 16);
       }
+    }
+
+    if (this.shooter?.active) {
+      trafficCount = 0;
+      pedCount = 0;
     }
 
     const isHyperMode = this.qualityMode === 'hyper' && !this.isSoftwareGl && !this.localSplit?.active;
@@ -1578,6 +1600,10 @@ export class CityWorldEngine {
 
   public startStoryMode(storyId: StoryId = 'bank_heist'): boolean {
     this.sound.init();
+    if (storyId === 'shooter_gun') {
+      this.openShooterGunLobby();
+      return true;
+    }
     if (storyId === 'bank_heist' && this.story.completed) {
       this.missionBanner = {
         title: this.language === 'ar' ? 'القصة مكتملة بالفعل' : 'Story Already Completed',
@@ -1833,6 +1859,7 @@ export class CityWorldEngine {
   public startNewSinglePlayerGame(): void {
     this.sound.init();
     this.wastedFailedMissionName = null;
+    if (this.shooter.active) this.exitShooterGunToMenu(false);
     if (this.localSplit.active) this.teardownLocalSplitScreen();
     if (this.dodge.active) {
       this.dodge.stop();
@@ -1847,6 +1874,7 @@ export class CityWorldEngine {
   public startGame(): void {
     this.sound.init();
     this.wastedFailedMissionName = null;
+    if (this.shooter.active) this.exitShooterGunToMenu(false);
     if (this.localSplit.active) this.teardownLocalSplitScreen();
     if (this.dodge.active) {
       this.dodge.stop();
@@ -1881,7 +1909,188 @@ export class CityWorldEngine {
     }
   }
 
+  public openShooterGunLobby(): void {
+    this.sound.init();
+    if (this.shooter.active) {
+      this.exitShooterGunToMenu(false);
+    }
+    this.shooter.lobbyOpen = true;
+    this.shooter.wheelOpen = false;
+    this.shooter.finished = false;
+    this.pushHud();
+  }
+
+  public closeShooterGunLobby(): void {
+    this.shooter.lobbyOpen = false;
+    this.shooter.wheelOpen = false;
+    this.pushHud();
+  }
+
+  public setShooterPlayerCount(count: 2 | 3 | 4): void {
+    this.shooter.selectedCount = count;
+    this.pushHud();
+  }
+
+  public startShooterGunWheel(): void {
+    this.sound.init();
+    const chosenIdx = Math.floor(Math.random() * SHOOTER_MAPS_ORDER.length);
+    this.shooter.wheelSpinTarget = SHOOTER_MAPS_ORDER[chosenIdx];
+    this.shooter.lobbyOpen = false;
+    this.shooter.wheelOpen = true;
+    this.sound.playMissionCue('start');
+    this.pushHud();
+  }
+
+  public launchShooterGunMatch(mapId?: ShooterMapId): void {
+    this.cancelTransitions();
+    this.sound.init();
+    this.wastedFailedMissionName = null;
+    if (this.story.active) this.restoreFromStoryMode(false);
+    if (this.dodge.active) {
+      this.dodge.stop();
+      this.camera.fov = 60;
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.multiplayer.isActive()) this.multiplayer.leaveSession();
+    if (this.player.inInterior && this.activeInterior) this.exitInterior();
+    if (this.activeVehicle) {
+      this.activeVehicle.occupiedByPlayer = false;
+      this.activeVehicle.rig.cabinGroup.visible = true;
+      this.activeVehicle = null;
+      this.clearAutoFlightWaypoint();
+    }
+    this.missions.abortMission();
+    this.wanted.clearWanted();
+    this.customWaypoint = null;
+
+    if (!this.localSplit.active && !this.splitSingleBackup) {
+      this.splitSingleBackup = this.buildSaveSnapshot();
+    }
+
+    const chosenMap = mapId ?? this.shooter.wheelSpinTarget;
+    const count = this.shooter.selectedCount;
+
+    this.traffic.setActiveCount(0);
+    this.pedestrians.setActiveCount(0);
+
+    this.shooter.lobbyOpen = false;
+    this.shooter.wheelOpen = false;
+    this.shooter.active = true;
+    this.shooter.initPlayersForMatch(count);
+    this.shooter.loadMap(chosenMap);
+
+    const accent = SHOOTER_MAP_ACCENTS[chosenMap];
+    this.weatherTime.timeHours = accent.timeHours;
+    this.weatherTime.setWeatherImmediate('clear');
+
+    this.activeSplitSlotForModal = 0;
+    this.activeInterior = null;
+    this.interiors.setActiveInterior(null);
+    this.world.syncOwnedHouseSigns(new Set());
+    this.held.clear();
+    this.firingActive = false;
+
+    this.localSplit.startSession(count);
+    this.configureSlotsForShooterArena();
+
+    this.phase = 'playing';
+    this.applyQualitySettings();
+    this.sound.playMissionCue('start');
+    this.pushHud();
+  }
+
+  private configureSlotsForShooterArena(): void {
+    const startStage = SHOOTER_WEAPON_LADDER[0];
+    const bounds = {
+      minX: SHOOTER_ARENA_CX - SHOOTER_ARENA_HALF + 0.5,
+      maxX: SHOOTER_ARENA_CX + SHOOTER_ARENA_HALF - 0.5,
+      minZ: SHOOTER_ARENA_CZ - SHOOTER_ARENA_HALF + 0.5,
+      maxZ: SHOOTER_ARENA_CZ + SHOOTER_ARENA_HALF - 0.5,
+      floorY: SHOOTER_ARENA_Y,
+      colliders: this.shooter.colliders,
+    };
+
+    for (let i = 0; i < this.localSplit.slots.length; i++) {
+      const s = this.localSplit.slots[i];
+      const sp = this.shooter.spawns[i % Math.max(1, this.shooter.spawns.length)];
+      s.dead = false;
+      s.respawnTimer = 0;
+      s.activeVehicle = null;
+      s.passengerOfVehicle = null;
+      s.passengerSeatIndex = -1;
+      s.activeInterior = null;
+      s.customWaypoint = null;
+      s.interactionPrompt = null;
+      s.interactionKind = null;
+      s.wantedStars = 0;
+      s.fireCooldown = 0.25;
+      s.firingActive = false;
+      s.weaponId = startStage.id;
+
+      s.player.arenaBounds = bounds;
+      s.player.inInterior = false;
+      s.player.isSwimming = false;
+      s.player.x = sp.x;
+      s.player.y = SHOOTER_ARENA_Y;
+      s.player.z = sp.z;
+      s.player.vx = 0;
+      s.player.vy = 0;
+      s.player.vz = 0;
+      s.player.heading = sp.heading;
+      s.player.health = s.player.maxHealth;
+      s.player.armor = 0;
+      s.player.stamina = s.player.maxStamina;
+      s.player.setRidingPose('none', 0, 0);
+      s.player.setHeldWeaponVisual(startStage.id, false);
+      s.player.root.position.set(sp.x, SHOOTER_ARENA_Y, sp.z);
+      s.player.root.rotation.y = sp.heading;
+      s.player.root.visible = true;
+
+      s.camera.near = 0.08;
+      s.camera.updateProjectionMatrix();
+      s.cameraCtrl.firstPerson = true;
+      s.cameraCtrl.snapTo(sp.x, SHOOTER_ARENA_Y, sp.z, sp.heading, false);
+      s.cameraCtrl.pitch = 0.0;
+      s.fpRig.triggerEquip();
+    }
+  }
+
+  public rematchShooterGun(): void {
+    if (!this.shooter.active) return;
+    this.launchShooterGunMatch(this.shooter.mapId);
+  }
+
+  public spinNewShooterGunMatch(): void {
+    this.shooter.finished = false;
+    this.shooter.active = false;
+    this.shooter.disposeArena();
+    for (const s of this.localSplit.slots) {
+      s.player.arenaBounds = null;
+    }
+    this.teardownLocalSplitScreen();
+    this.phase = 'title';
+    this.startShooterGunWheel();
+  }
+
+  public exitShooterGunToMenu(goTitle = true): void {
+    this.shooter.active = false;
+    this.shooter.lobbyOpen = false;
+    this.shooter.wheelOpen = false;
+    this.shooter.finished = false;
+    this.shooter.disposeArena();
+    for (const s of this.localSplit.slots) {
+      s.player.arenaBounds = null;
+    }
+    this.player.arenaBounds = null;
+    this.teardownLocalSplitScreen();
+    if (goTitle) {
+      this.phase = 'title';
+    }
+    this.pushHud();
+  }
+
   public startLocalSplitScreen(count: 2 | 3 | 4): void {
+    if (this.shooter.active) this.exitShooterGunToMenu(false);
     this.cancelTransitions();
     this.sound.init();
     this.wastedFailedMissionName = null;
@@ -1916,6 +2125,10 @@ export class CityWorldEngine {
 
   private teardownLocalSplitScreen(): void {
     if (!this.localSplit.active) return;
+    for (const s of this.localSplit.slots) {
+      s.player.arenaBounds = null;
+    }
+    this.player.arenaBounds = null;
     this.localSplit.stopSession();
     this.activeSplitSlotForModal = 0;
     this.activeVehicle = null;
@@ -2016,6 +2229,7 @@ export class CityWorldEngine {
   }
 
   public openSplitMap(slotIdx = 0): void {
+    if (this.shooter.active) return;
     if (!this.localSplit.active) {
       this.toggleMap();
       return;
@@ -2032,7 +2246,7 @@ export class CityWorldEngine {
   }
 
   public setActiveSplitSlotForMap(slotIdx: number): void {
-    if (!this.localSplit.active) return;
+    if (!this.localSplit.active || this.shooter.active) return;
     const clamped = Math.max(0, Math.min(this.localSplit.slots.length - 1, slotIdx));
     this.activeSplitSlotForModal = clamped;
     this.gpsLastTargetKey = '';
@@ -2048,6 +2262,7 @@ export class CityWorldEngine {
       | 'interact'
       | 'punch'
       | 'fire'
+      | 'reload'
       | 'cycle_weapon'
       | 'toggle_camera'
       | 'lights'
@@ -2058,6 +2273,21 @@ export class CityWorldEngine {
     this.sound.init();
     const slot = this.localSplit.slots[slotIdx];
     if (!slot || slot.dead || this.phase !== 'playing') return;
+
+    if (this.shooter.active) {
+      if (this.shooter.finished) return;
+      if (action === 'jump') {
+        slot.jumpJustPressed = true;
+      } else if (action === 'reload') {
+        if (this.shooter.triggerReload(slotIdx)) {
+          this.sound.playDoorLatch();
+          this.pushHud();
+        }
+      } else if (action === 'fire' || action === 'punch') {
+        this.handleShooterSplitFire(slot);
+      }
+      return;
+    }
 
     if (action === 'jump') {
       slot.jumpJustPressed = true;
@@ -2094,6 +2324,7 @@ export class CityWorldEngine {
 
   public openMultiplayerLobby(): void {
     this.sound.init();
+    if (this.shooter.active) this.exitShooterGunToMenu(false);
     if (this.localSplit.active) this.teardownLocalSplitScreen();
     if (this.story.active) this.restoreFromStoryMode(false);
     this.phase = 'multiplayer_lobby';
@@ -2215,19 +2446,19 @@ export class CityWorldEngine {
   }
 
   public toggleMap(): void {
-    if (this.dodge.active) return;
+    if (this.dodge.active || this.shooter.active) return;
     if (this.phase === 'playing') this.setPhase('map');
     else if (this.phase === 'map') this.setPhase('playing');
   }
 
   public togglePhone(): void {
-    if (this.story.active || this.dodge.active) return;
+    if (this.story.active || this.dodge.active || this.shooter.active) return;
     if (this.phase === 'playing') this.setPhase('phone');
     else if (this.phase === 'phone') this.setPhase('playing');
   }
 
   public toggleBackpack(): void {
-    if (this.story.active || this.dodge.active) return;
+    if (this.story.active || this.dodge.active || this.shooter.active) return;
     if (this.phase === 'playing') this.setPhase('backpack');
     else if (this.phase === 'backpack') this.setPhase('playing');
   }
@@ -4790,9 +5021,460 @@ export class CityWorldEngine {
     slot.wantedStars = 0;
   }
 
+  private handleShooterSplitFire(slot: LocalSplitSlot): void {
+    if (!this.shooter.active || this.shooter.finished || slot.dead || slot.fireCooldown > 0) return;
+    const rt = this.shooter.playerRuntime[slot.index];
+    if (!rt || rt.reloadTimer > 0) return;
+
+    const stage = this.shooter.getWeaponStage(slot.index);
+    if (!stage.isMelee && rt.ammoInMag <= 0) {
+      if (this.shooter.triggerReload(slot.index)) {
+        this.sound.playDoorLatch();
+        this.pushHud();
+      }
+      return;
+    }
+
+    slot.fireCooldown = stage.cooldown;
+    if (!stage.isMelee) {
+      rt.ammoInMag = Math.max(0, rt.ammoInMag - 1);
+    }
+
+    if (stage.isMelee) this.sound.playPunch();
+    else if (stage.id === 'rpg') this.sound.playRpgLaunch();
+    else if (stage.id === 'shotgun') this.sound.playShotgun();
+    else if (stage.id === 'rifle') this.sound.playRifle();
+    else this.sound.playGunshot(stage.id === 'smg');
+
+    slot.camera.updateMatrixWorld();
+    const ox = slot.camera.position.x;
+    const oy = slot.camera.position.y;
+    const oz = slot.camera.position.z;
+    slot.camera.getWorldDirection(this._shooterCamDir);
+    const baseDx = this._shooterCamDir.x;
+    const baseDy = this._shooterCamDir.y;
+    const baseDz = this._shooterCamDir.z;
+
+    const aimHeading = Math.atan2(baseDx, baseDz);
+    if (stage.isMelee) {
+      slot.player.triggerPunchPose(aimHeading);
+    } else {
+      slot.player.triggerAimPose(aimHeading);
+    }
+    slot.fpRig.triggerFire(stage.id);
+    slot.cameraCtrl.addShake(
+      stage.id === 'rpg'
+        ? 0.28
+        : stage.id === 'shotgun'
+          ? 0.18
+          : stage.id === 'smg'
+            ? 0.04
+            : stage.isMelee
+              ? 0.05
+              : 0.09
+    );
+
+    if (stage.isExplosive) {
+      const startX = ox + baseDx * 0.55;
+      const startY = oy - 0.08 + baseDy * 0.55;
+      const startZ = oz + baseDz * 0.55;
+      this.shooter.spawnRocket(slot.index, startX, startY, startZ, baseDx, baseDy, baseDz);
+      if (rt.ammoInMag === 0) {
+        this.shooter.triggerReload(slot.index);
+      }
+      this.pushHud();
+      return;
+    }
+
+    // Visual barrel offset (lower-right of camera) for natural tracer origin
+    const rightX = -baseDz;
+    const rightZ = baseDx;
+    const tracerOx = ox + rightX * 0.14 + baseDx * 0.3;
+    const tracerOy = oy - 0.09 + baseDy * 0.3;
+    const tracerOz = oz + rightZ * 0.14 + baseDz * 0.3;
+
+    const damagePerVictim = new Map<number, number>();
+    let scoredAnyHit = false;
+
+    for (let p = 0; p < stage.pellets; p++) {
+      let dx = baseDx;
+      let dy = baseDy;
+      let dz = baseDz;
+      if (stage.spreadRad > 0) {
+        const rx = (Math.random() - 0.5) * 2 * stage.spreadRad;
+        const ry = (Math.random() - 0.5) * 2 * stage.spreadRad;
+        const rz = (Math.random() - 0.5) * 2 * stage.spreadRad;
+        dx += rx;
+        dy += ry;
+        dz += rz;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        dx /= len;
+        dy /= len;
+        dz /= len;
+      }
+
+      const wallDist = raycastObstacles(ox, oy, oz, dx, dy, dz, stage.range, this.shooter.obstacles);
+      let bestVictimIdx = -1;
+      let bestVictimDist = wallDist;
+      let bestHeadshot = false;
+
+      for (let k = 0; k < this.localSplit.slots.length; k++) {
+        if (k === slot.index) continue;
+        const other = this.localSplit.slots[k];
+        if (other.dead) continue;
+        const otherRt = this.shooter.playerRuntime[other.index];
+        if (otherRt && otherRt.spawnProtectTimer > 0) continue;
+
+        const hit = raycastPlayerHitbox(
+          ox,
+          oy,
+          oz,
+          dx,
+          dy,
+          dz,
+          bestVictimDist,
+          other.player.x,
+          other.player.y,
+          other.player.z
+        );
+        if (hit && hit.dist < bestVictimDist) {
+          bestVictimDist = hit.dist;
+          bestVictimIdx = other.index;
+          bestHeadshot = hit.headshot;
+        }
+      }
+
+      const impactDist = Math.min(stage.range, bestVictimDist);
+      if (!stage.isMelee) {
+        this.shooter.spawnTracer(
+          tracerOx,
+          tracerOy,
+          tracerOz,
+          ox + dx * impactDist,
+          oy + dy * impactDist,
+          oz + dz * impactDist
+        );
+      }
+
+      if (bestVictimIdx >= 0) {
+        scoredAnyHit = true;
+        const pelletDmg = Math.round(stage.damage * (bestHeadshot ? stage.headshotMult : 1));
+        damagePerVictim.set(bestVictimIdx, (damagePerVictim.get(bestVictimIdx) ?? 0) + pelletDmg);
+      }
+    }
+
+    if (scoredAnyHit) {
+      rt.hitmarkerTimer = 0.16;
+      this.sound.playImpact(0.45);
+      for (const [victimIdx, totalDmg] of damagePerVictim.entries()) {
+        const victim = this.localSplit.slots[victimIdx];
+        if (!victim || victim.dead) continue;
+        const victimRt = this.shooter.playerRuntime[victimIdx];
+        if (victimRt) victimRt.damageFlashTimer = 0.24;
+        victim.cameraCtrl.addShake(0.28);
+        victim.player.applyDamage(totalDmg);
+        if (victim.player.health <= 0) {
+          this.handleShooterKill(slot, victim);
+        }
+      }
+    }
+
+    if (!stage.isMelee && rt.ammoInMag === 0 && !this.shooter.finished) {
+      this.shooter.triggerReload(slot.index);
+    }
+    this.pushHud();
+  }
+
+  private handleShooterKill(killerSlot: LocalSplitSlot, victimSlot: LocalSplitSlot): void {
+    if (victimSlot.dead || this.shooter.finished) return;
+    victimSlot.dead = true;
+    victimSlot.respawnTimer = 1.85;
+    victimSlot.firingActive = false;
+    victimSlot.player.root.visible = false;
+
+    const res = this.shooter.recordKill(killerSlot.index, victimSlot.index);
+    if (res.matchWon) {
+      for (const s of this.localSplit.slots) {
+        s.firingActive = false;
+      }
+      this.sound.playMissionCue('success');
+      this.pushHud();
+      return;
+    }
+
+    if (res.upgradedWeapon) {
+      killerSlot.weaponId = res.upgradedWeapon;
+      killerSlot.fireCooldown = 0.18;
+      killerSlot.fpRig.triggerEquip();
+      this.sound.playMissionCue('step');
+      const rt = this.shooter.playerRuntime[killerSlot.index];
+      const stage = this.shooter.getWeaponStage(killerSlot.index);
+      const wLabel =
+        this.language === 'ar'
+          ? stage.id === 'pistol'
+            ? 'مسدس CW-9'
+            : stage.id === 'smg'
+              ? 'رشاش Vortex'
+              : stage.id === 'shotgun'
+                ? 'شوزن Striker'
+                : stage.id === 'rifle'
+                  ? 'بندقية Titan AR'
+                  : stage.id === 'rpg'
+                    ? 'قاذف صواريخ RPG'
+                    : 'بوكس'
+          : stage.name;
+      this.missionBanner = {
+        title: `${killerSlot.tag} · ${wLabel} (${stage.tier + 1}/6)`,
+        subtitle:
+          this.language === 'ar'
+            ? `${rt?.kills ?? 0} / ${SHOOTER_WIN_KILLS} قتلى`
+            : `${rt?.kills ?? 0} / ${SHOOTER_WIN_KILLS} Kills`,
+        kind: 'info',
+      };
+      this.bannerTimer = 2.0;
+    }
+    this.pushHud();
+  }
+
+  private respawnShooterSlot(slot: LocalSplitSlot): void {
+    const occupied: Array<{ x: number; z: number }> = [];
+    for (let i = 0; i < this.localSplit.slots.length; i++) {
+      const o = this.localSplit.slots[i];
+      if (o.index !== slot.index && !o.dead) {
+        occupied.push({ x: o.player.x, z: o.player.z });
+      }
+    }
+    const sp = this.shooter.pickSafeSpawn(occupied, slot.index + Math.floor(Math.random() * 4));
+    const stage = this.shooter.getWeaponStage(slot.index);
+    const rt = this.shooter.playerRuntime[slot.index];
+
+    slot.dead = false;
+    slot.respawnTimer = 0;
+    slot.firingActive = false;
+    slot.weaponId = stage.id;
+    slot.player.health = slot.player.maxHealth;
+    slot.player.armor = 0;
+    slot.player.stamina = slot.player.maxStamina;
+    slot.player.x = sp.x;
+    slot.player.y = SHOOTER_ARENA_Y;
+    slot.player.z = sp.z;
+    slot.player.vx = 0;
+    slot.player.vy = 0;
+    slot.player.vz = 0;
+    slot.player.heading = sp.heading;
+    slot.player.root.position.set(sp.x, SHOOTER_ARENA_Y, sp.z);
+    slot.player.root.rotation.y = sp.heading;
+    slot.player.root.visible = true;
+    slot.player.setHeldWeaponVisual(stage.id, stage.id !== 'fists');
+    slot.cameraCtrl.firstPerson = true;
+    slot.cameraCtrl.snapTo(sp.x, SHOOTER_ARENA_Y, sp.z, sp.heading, false);
+    slot.cameraCtrl.pitch = 0;
+    if (rt) {
+      rt.ammoInMag = stage.magSize;
+      rt.reloadTimer = 0;
+      rt.reloadTotal = 0;
+      rt.spawnProtectTimer = 1.15;
+    }
+    slot.fpRig.triggerEquip();
+  }
+
+  private tickShooterGunSplitScreen(dt: number): void {
+    const slots = this.localSplit.slots;
+    if (slots.length === 0) return;
+
+    if (this.bannerTimer > 0) {
+      this.bannerTimer -= dt;
+      if (this.bannerTimer <= 0) this.missionBanner = null;
+    }
+
+    const getKeyboardMove = (slotIdx: number) => {
+      if (slotIdx === 0) {
+        return {
+          mx: (this.held.has('KeyD') ? 1 : 0) - (this.held.has('KeyA') ? 1 : 0),
+          my: (this.held.has('KeyW') ? 1 : 0) - (this.held.has('KeyS') ? 1 : 0),
+          sprint: this.held.has('ShiftLeft'),
+          jump: this.held.has('Space'),
+          fire: this.held.has('KeyG'),
+        };
+      }
+      if (slotIdx === 1) {
+        return {
+          mx: (this.held.has('ArrowRight') ? 1 : 0) - (this.held.has('ArrowLeft') ? 1 : 0),
+          my: (this.held.has('ArrowUp') ? 1 : 0) - (this.held.has('ArrowDown') ? 1 : 0),
+          sprint: this.held.has('ShiftRight'),
+          jump: this.held.has('Slash'),
+          fire: this.held.has('BracketRight'),
+        };
+      }
+      return { mx: 0, my: 0, sprint: false, jump: false, fire: false };
+    };
+
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (s.fireCooldown > 0) s.fireCooldown = Math.max(0, s.fireCooldown - dt);
+
+      if (s.dead) {
+        s.respawnTimer -= dt;
+        if (s.respawnTimer <= 0 && !this.shooter.finished) {
+          this.respawnShooterSlot(s);
+        }
+        continue;
+      }
+
+      const rt = this.shooter.playerRuntime[s.index];
+      const stage = this.shooter.getWeaponStage(s.index);
+      s.weaponId = stage.id;
+      s.cameraCtrl.firstPerson = true;
+
+      if (!this.shooter.finished) {
+        const kb = getKeyboardMove(i);
+        if (s.firingActive || kb.fire) {
+          this.handleShooterSplitFire(s);
+        }
+        const moveX = Math.abs(kb.mx) > 0 ? kb.mx : s.input.moveX;
+        const moveZ = Math.abs(kb.my) > 0 ? kb.my : s.input.moveY;
+        const sprint = kb.sprint || s.input.sprint;
+        const jumpNow = kb.jump || s.jumpJustPressed;
+        s.jumpJustPressed = false;
+
+        s.player.update(
+          dt,
+          { moveX, moveZ, sprint, sprintBoost: false, jumpJustPressed: jumpNow },
+          s.cameraCtrl.yaw,
+          this.shooter.colliders,
+          (sp) => {
+            if (i === 0) this.sound.playFootstep(sp, false);
+          },
+          () => {}
+        );
+        // Align 3rd-person body & held weapon with FPS aim direction for opponent visibility
+        s.player.heading = s.cameraCtrl.yaw + Math.PI;
+        s.player.root.rotation.y = s.player.heading;
+      } else {
+        s.jumpJustPressed = false;
+      }
+
+      s.player.root.visible = !s.dead;
+      s.player.setHeldWeaponVisual(stage.id, !s.dead && stage.id !== 'fists');
+
+      s.cameraCtrl.updateFollow(
+        s.camera,
+        dt,
+        s.player.x,
+        s.player.y,
+        s.player.z,
+        s.player.heading,
+        false,
+        s.player.isSprinting ? 0.35 : 0,
+        false,
+        false,
+        'none'
+      );
+
+      const isReloading = Boolean(rt && rt.reloadTimer > 0);
+      const reloadProgress =
+        rt && rt.reloadTotal > 0 && rt.reloadTimer > 0
+          ? Math.min(1, 1 - rt.reloadTimer / rt.reloadTotal)
+          : 0;
+
+      s.fpRig.update(dt, {
+        active: true,
+        mode: 'on_foot',
+        weaponId: stage.id,
+        steerAngle: 0,
+        speed: Math.hypot(s.player.vx, s.player.vz),
+        isMoving: Math.hypot(s.player.vx, s.player.vz) > 0.35,
+        isSprinting: s.player.isSprinting,
+        isSwimming: false,
+        isReloading,
+        reloadProgress,
+      });
+    }
+
+    const targets = slots.map((s) => ({
+      index: s.index,
+      x: s.player.x,
+      y: s.player.y,
+      z: s.player.z,
+      dead: s.dead,
+    }));
+
+    this.shooter.updateProjectiles(dt, targets, (ownerIdx, ex, ey, ez, directHitIdx) => {
+      this.explosions.triggerExplosion(ex, ey, ez, 1.05);
+      this.sound.playExplosion();
+      const killerSlot = slots[ownerIdx];
+      if (!killerSlot || this.shooter.finished) return;
+
+      for (let k = 0; k < slots.length; k++) {
+        const victim = slots[k];
+        if (victim.index === ownerIdx || victim.dead) continue;
+        const victimRt = this.shooter.playerRuntime[victim.index];
+        if (victimRt && victimRt.spawnProtectTimer > 0) continue;
+
+        const isDirect = directHitIdx === victim.index;
+        const dx = victim.player.x - ex;
+        const dy = victim.player.y + 0.95 - ey;
+        const dz = victim.player.z - ez;
+        const dist = Math.hypot(dx, dy, dz);
+        const blastRadius = 4.8;
+        if (!isDirect && dist > blastRadius) continue;
+
+        if (!isDirect && dist > 0.15) {
+          const wallBlock = raycastObstacles(
+            ex,
+            ey + 0.1,
+            ez,
+            dx / dist,
+            dy / dist,
+            dz / dist,
+            dist - 0.1,
+            this.shooter.obstacles
+          );
+          if (wallBlock < dist - 0.1) continue;
+        }
+
+        const dmg = isDirect ? 145 : Math.round(125 * (1 - (dist / blastRadius) * 0.55));
+        if (victimRt) victimRt.damageFlashTimer = 0.28;
+        const kRt = this.shooter.playerRuntime[ownerIdx];
+        if (kRt) kRt.hitmarkerTimer = 0.18;
+        victim.cameraCtrl.addShake(0.45);
+        victim.player.applyDamage(dmg);
+        if (victim.player.health <= 0) {
+          this.handleShooterKill(killerSlot, victim);
+        }
+      }
+      this.pushHud();
+    });
+
+    this.localSplit.updateNameplatePositions();
+    this.explosions.update(dt);
+    this.weatherTime.update(dt, SHOOTER_ARENA_CX, SHOOTER_ARENA_CZ, false, false);
+    this.world.updateLightsAndWater(
+      this.simTime,
+      this.weatherTime.isNight(),
+      false,
+      this.simTime,
+      false,
+      0,
+      this.weatherTime.getSunDirection(this._sunDirTmp),
+      this.weatherTime.getSunColor(this._sunColTmp)
+    );
+    this.sound.updateContinuous({
+      dt,
+      inVehicle: false,
+      vehicleClass: 'sedan',
+      speedRatio: 0,
+      drifting: false,
+      weather: 'clear',
+      policeActive: false,
+      nearestPoliceDist: 9999,
+      paused: false,
+    });
+  }
+
   private processSplitEdgeInputs(): void {
     if (this.justPressed.has('Escape')) this.togglePause();
-    if (this.justPressed.has('KeyM') && (this.phase === 'playing' || this.phase === 'map')) {
+    if (!this.shooter.active && this.justPressed.has('KeyM') && (this.phase === 'playing' || this.phase === 'map')) {
       if (this.phase === 'playing') this.openSplitMap(0);
       else this.setPhase('playing');
     }
@@ -4801,10 +5483,23 @@ export class CityWorldEngine {
       this.justPressed.clear();
       return;
     }
-    if (this.justPressed.has('KeyT')) this.weatherTime.advanceTimePreset();
-    if (this.justPressed.has('KeyY')) this.weatherTime.cycleWeather();
+    if (!this.shooter.active) {
+      if (this.justPressed.has('KeyT')) this.weatherTime.advanceTimePreset();
+      if (this.justPressed.has('KeyY')) this.weatherTime.cycleWeather();
+    }
 
     // Keyboard P1 (WASD side)
+    if (this.shooter.active) {
+      if (this.justPressed.has('KeyR')) this.triggerSplitAction(0, 'reload');
+      if (this.justPressed.has('KeyG')) this.triggerSplitAction(0, 'fire');
+      if (this.localSplit.slots.length >= 2) {
+        if (this.justPressed.has('Backslash')) this.triggerSplitAction(1, 'reload');
+        if (this.justPressed.has('BracketRight')) this.triggerSplitAction(1, 'fire');
+      }
+      this.justPressed.clear();
+      return;
+    }
+
     if (this.justPressed.has('KeyC')) this.triggerSplitAction(0, 'toggle_camera');
     if (this.justPressed.has('KeyF')) this.triggerSplitAction(0, 'enter_exit');
     if (this.justPressed.has('KeyE')) this.triggerSplitAction(0, 'interact');
@@ -4834,6 +5529,10 @@ export class CityWorldEngine {
   }
 
   private tickLocalSplitScreen(dt: number, rawDt: number): void {
+    if (this.shooter.active) {
+      this.tickShooterGunSplitScreen(dt);
+      return;
+    }
     const slots = this.localSplit.slots;
     if (slots.length === 0) return;
 
@@ -6962,6 +7661,17 @@ export class CityWorldEngine {
       localSplit: this.localSplit.getHudState(this.language, this.wanted.stars, this.activeSplitSlotForModal),
       story: this.story.getHudState(this.language),
       dodge: this.dodge.getHudState(),
+      shooter: this.shooter.getHudState(
+        this.language,
+        this.localSplit.slots.map((s) => ({
+          index: s.index,
+          tag: s.tag,
+          name: this.localSplit.playerNames[s.index] || s.tag,
+          accentColor: s.accentColor,
+          dead: s.dead,
+          respawnInSec: Math.ceil(Math.max(0, s.respawnTimer)),
+        }))
+      ),
       wastedFailedMission: this.wastedFailedMissionName,
     });
   }
@@ -6971,6 +7681,7 @@ export class CityWorldEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.unbindEvents();
+    this.shooter.dispose();
     this.localSplit.stopSession();
     this.dodge.stop();
     this.multiplayer.dispose();

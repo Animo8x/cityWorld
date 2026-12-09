@@ -296,7 +296,46 @@ export interface MultiplayerHudState {
   };
 }
 
-export type StoryId = 'bank_heist' | 'zombie_8095' | 'car_dodge';
+export type StoryId = 'bank_heist' | 'zombie_8095' | 'car_dodge' | 'shooter_gun';
+
+export type ShooterMapId = 'dockyard' | 'outpost' | 'cyber' | 'foundry' | 'rooftop';
+
+export interface ShooterPlayerStats {
+  index: number; // 0..3
+  tag: string;
+  name: string;
+  accentColor: string;
+  kills: number;
+  deaths: number;
+  rank: number; // 1..4
+  weaponTier: number; // 0..5
+  weaponId: WeaponId;
+  weaponName: string;
+  ammoInMag: number;
+  magSize: number;
+  reloading: boolean;
+  reloadProgress: number; // 0..1
+  hitmarkerTimer: number; // >0 flashes hitmarker X
+  damageFlashTimer: number; // >0 flashes red damage vignette
+  dead: boolean;
+  respawnInSec: number;
+  rewardEarned: number;
+  shooterPoints: number;
+}
+
+export interface ShooterHudState {
+  active: boolean;
+  lobbyOpen: boolean;
+  wheelOpen: boolean;
+  wheelSpinTarget: ShooterMapId;
+  selectedCount: LocalSplitCount;
+  mapId: ShooterMapId;
+  targetKills: number;
+  finished: boolean;
+  winnerIndex: number | null;
+  balances: [number, number, number, number];
+  standings: ShooterPlayerStats[];
+}
 
 export interface DodgeHudState {
   active: boolean;
@@ -500,5 +539,6 @@ export interface HudSnapshot {
   localSplit: LocalSplitHudState;
   story: StoryHudState;
   dodge: DodgeHudState;
+  shooter: ShooterHudState;
   wastedFailedMission: string | null;
 }

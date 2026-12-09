@@ -49,6 +49,14 @@ export class PlayerController {
   public interiorFloorY = 0;
   public interiorHalfW = 11;
   public interiorHalfD = 11;
+  public arenaBounds: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    floorY: number;
+    colliders: ColliderBox[];
+  } | null = null;
 
   private coyoteTimer = 0;
   private walkPhase = 0;
@@ -433,7 +441,13 @@ export class PlayerController {
     const rawNextZ = this.z + this.vz * dt;
     let nextX = rawNextX;
     let nextZ = rawNextZ;
-    if (this.inInterior) {
+    if (this.arenaBounds) {
+      nextX = THREE.MathUtils.clamp(nextX, this.arenaBounds.minX, this.arenaBounds.maxX);
+      nextZ = THREE.MathUtils.clamp(nextZ, this.arenaBounds.minZ, this.arenaBounds.maxZ);
+      const col = resolveCircleColliders(nextX, nextZ, this.y, 0.42, this.arenaBounds.colliders);
+      nextX = col.x;
+      nextZ = col.z;
+    } else if (this.inInterior) {
       // Keep strictly inside explicit interior room bounds
       const roomCenterX = this.interiorCenterX;
       const roomCenterZ = this.interiorCenterZ;
@@ -464,14 +478,14 @@ export class PlayerController {
     this.z = nextZ;
 
     // Ground & Water elevation
-    let supportY = this.interiorFloorY;
-    if (!this.inInterior) {
+    let supportY = this.arenaBounds ? this.arenaBounds.floorY : this.interiorFloorY;
+    if (!this.inInterior && !this.arenaBounds) {
       const terrainY = groundHeightAt(this.x, this.z);
       const bridgeY = getBridgeDeckHeight(this.x, this.z);
       supportY = bridgeY !== null && this.y >= bridgeY - 1.5 ? Math.max(terrainY, bridgeY) : terrainY;
     }
 
-    this.isSwimming = !this.inInterior && supportY < WATER_LEVEL - 0.55;
+    this.isSwimming = !this.inInterior && !this.arenaBounds && supportY < WATER_LEVEL - 0.55;
 
     if (this.isSwimming) {
       // Buoyancy at water surface

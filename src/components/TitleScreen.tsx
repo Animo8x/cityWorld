@@ -20,6 +20,7 @@ interface TitleScreenProps {
   onStartLocalSplitScreen: (count: 2 | 3 | 4) => void;
   onSetLocalPlayerNames: (names: [string, string, string, string]) => void;
   onDownloadHtml: () => void;
+  blockKeyboardStart?: boolean;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -38,6 +39,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onStartLocalSplitScreen,
   onSetLocalPlayerNames,
   onDownloadHtml,
+  blockKeyboardStart = false,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
@@ -52,7 +54,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (showLocalMpPicker || showIOSGuide) return;
+      if (blockKeyboardStart || showLocalMpPicker || showIOSGuide) return;
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         onStart();
@@ -60,7 +62,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onStart, showLocalMpPicker, showIOSGuide]);
+  }, [onStart, blockKeyboardStart, showLocalMpPicker, showIOSGuide]);
 
   const launchSplit = (count: 2 | 3 | 4) => {
     onSetLocalPlayerNames(nameDrafts);
@@ -121,12 +123,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             {t.titleDesc}
           </p>
           <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded bg-slate-900/85 border border-cyan-400/40 text-[11px] font-bold text-cyan-300">
-            <span>25v</span>
+            <span>29v</span>
             <span className="text-slate-400">·</span>
             <span>
               {language === 'ar'
-                ? 'طور تفادي السيارات + خارق الجودة + اللعب الجماعي المحلي (2–4)'
-                : 'Car Dodge Mode + Hyper Quality + Split Screen (2–4P)'}
+                ? 'طور شوتر جون (منظور أول) + تفادي السيارات + خارق الجودة + اللعب الجماعي (2–4)'
+                : 'Shooter Gun FPS + Car Dodge + Hyper Quality + Split Screen (2–4P)'}
             </span>
           </div>
         </div>
